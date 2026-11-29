@@ -20,6 +20,7 @@ QUERIES = ["stocks OR earnings OR acquisition", "economy OR inflation OR Federal
            "markets OR commodities OR geopolitics", "Apple OR Microsoft OR Alphabet OR quantum computing"]
 
 def connection():
+    DB.parent.mkdir(exist_ok=True)  # a fresh copy has no instance folder yet
     c = sqlite3.connect(DB, timeout=30)
     c.executescript("""
     create table if not exists headline(url text primary key,title text,publisher text,published integer,available integer,clock text);

@@ -210,3 +210,10 @@ __marimo__/
 .DS_Store
 *.db
 *.zip
+
+# The Quantitator's trading engine and local notes stay private
+algorithmic_trading/quantitator.py
+algorithmic_trading/price_stream.py
+algorithmic_trading/test_quantitator.py
+algorithmic_trading/local_notes/
+algorithmic_trading/START_HERE.md

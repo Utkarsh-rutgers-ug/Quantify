@@ -1,160 +1,189 @@
-# Application development
+# Quantify — Paper Trading Simulator
 
-This directory contains the Flask application, collection worker, models, and
-browser interface. Commands below assume a virtual environment was created at
-the repository root as described in the [main README](../README.md).
+A local Flask app that simulates stock trading with virtual money. Finnhub
+quotes are sampled into the local SQLite database, creating private price
+history over time without relying on a paid candle-history endpoint. A local,
+rule-based risk advisor operates on the history available in the database.
 
-## Code layout
+## Setup
 
-| File | Responsibility |
-|---|---|
-| `app.py` | Application factory, configuration, route registration, and table creation |
-| `models.py` | Paper accounts, trades, positions, price history, and news records |
-| `services.py` | Trading operations, valuations, historical data, and performance replay |
-| `routes.py` | Trading, market-data, news, and risk API endpoints |
-| `finnhub_api.py`, `alpha_vantage_api.py` | Provider clients |
-| `quote_sampler.py` | Quote sampling and hourly briefing scheduling |
-| `news.py` | RSS/Atom parsing, source validation, and deduplication |
-| `news_model.py` | Local news-topic model training and inference |
-| `market_assistant.py` | Stored briefings, local Qwen requests, and portfolio context |
-| `event_study.py` | Timestamped price imports and news-response measurements |
-| `risk_engine.py` | Price-based risk heuristics |
-| `chart_builder.py` | Chart time buckets |
-| `static/index.html` | Dashboard layout and trading interface |
-| `static/assistant.js` | Briefing selection and chat interface |
-| `run.py`, `worker.py`, `wsgi.py` | Local application, collection-only, and web-only entrypoints |
+1. Create a virtual environment and install dependencies:
+   ```
+   python -m venv .venv
+   source .venv/bin/activate   # Windows: .venv\Scripts\activate
+   pip install -r requirements.txt
+   ```
 
-## Configuration
+2. Copy `.env.example` to `.env` and add your Finnhub key:
+   ```
+   cp .env.example .env
+   ```
 
-Copy `.env.example` to `.env` in this directory. The application reads it on
-startup.
+3. Export the variables (or use `python-dotenv` / your shell's `.env` support)
+   and run:
+   ```
+   python run.py
+   ```
 
-| Variable | Default or purpose |
-|---|---|
-| `FINNHUB_API_KEY` | Required for quote retrieval and symbol search |
-| `ALPHA_VANTAGE_API_KEY` | Optional historical importer; availability depends on provider access |
-| `DATABASE_URL` | Defaults to `sqlite:///trading.db` in Flask's instance directory |
-| `APP_PORT` | `5001` |
-| `QUOTE_SAMPLE_INTERVAL_SECONDS` | `30`, with a minimum of 30 |
-| `QUOTE_SAMPLE_MAX_PER_CYCLE` | `25`; larger watchlists rotate between cycles |
-| `QUANTIFY_CHAT_MODEL` | `qwen3:8b`; must be installed in local Ollama |
+The app runs at `http://127.0.0.1:5001`. Port 5000 is commonly occupied by
+macOS AirPlay Receiver; change `APP_PORT` in `.env` if needed.
 
-The hourly briefing includes up to 12 recently collected headlines and quotes
-for up to 25 watched symbols. This is bounded coverage, not a comprehensive news
-search. Qwen runs at `127.0.0.1:11434`, with an 8,192-token context and bounded
-output. The news classifier runs separately without Ollama.
+## Security note
 
-`wsgi.py` and the root `Procfile` run only the web application. A hosted setup
-also needs a collection worker, access to its model service, persistent storage,
-and user authentication. Do not run multiple collection processes unnecessarily.
+Never put a real API key in a tracked file. Keep it in `.env`, which is
+already ignored by Git.
 
-## Train the news classifier
+An earlier checkpoint contained a Finnhub key in a test file. Revoke that
+key with Finnhub and replace it directly in the ignored local `.env`.
+Removing a literal from the current source does not remove past Git copies.
+History cleanup is a separate, explicitly approved operation. Do not paste
+keys into chat or log exception URLs. Finnhub errors now use fixed messages.
 
-Download the publisher's training and validation CSV files from
-[Twitter Financial News Topic](https://huggingface.co/datasets/zeroshot/twitter-financial-news-topic).
-Review the dataset card and preserve its license information. The publisher
-lists MIT; underlying content rights should be reviewed before redistribution.
+## Trade input contract
 
-From the repository root, place the files in an ignored local directory:
+`POST /api/trades` takes exactly `user_id`, `ticker`, `side`, and `quantity`.
+IDs and quantities must be positive JSON integers (no booleans, fractions,
+or numeric strings). Quantity and accumulated position size are bounded by
+the signed 32-bit integer range. Symbols support 1–10 uppercase letters,
+digits, dots and hyphens, starting with a letter; whitespace/case normalize.
+Execution price is the server's stored quote. If that quote is more than a
+minute old the server asks Finnhub again first; if Finnhub cannot answer, the
+order is refused with a 502. The response carries `price_as_of` and
+`price_age_seconds`, because on a closed market a fresh quote is still the
+last close. Client-supplied
+`price` is rejected. Non-finite, zero, negative prices and overflowing trade
+values are rejected before changing balances. Orders in one app process run
+one at a time. There is no authentication.
 
-```bash
-mkdir -p algorithmic_trading/local_data/news-topics
-curl -fL https://huggingface.co/datasets/zeroshot/twitter-financial-news-topic/resolve/main/topic_train.csv -o algorithmic_trading/local_data/news-topics/topic_train.csv
-curl -fL https://huggingface.co/datasets/zeroshot/twitter-financial-news-topic/resolve/main/topic_valid.csv -o algorithmic_trading/local_data/news-topics/topic_valid.csv
-curl -fL https://huggingface.co/datasets/zeroshot/twitter-financial-news-topic/raw/main/README.md -o algorithmic_trading/local_data/news-topics/DATASET_CARD.md
-.venv/bin/python algorithmic_trading/news_model.py algorithmic_trading/local_data/news-topics/topic_train.csv algorithmic_trading/local_data/news-topics/topic_valid.csv
-```
+## News ingestion — first increment
 
-Training writes `instance/news_topic_model.json` and
-`instance/news_topic_model.metrics.json` beside the application. Both are ignored
-by Git. The saved evaluation record includes hashes of the dataset files used
-for the reported run; upstream files may change.
+Two public feeds: BBC News Business and CNBC Top News. This collects only
+feed headlines, short summaries, publisher links, publication timestamps,
+and the time Quantify first observed an article. It does not scrape article
+pages or transcripts. Feed coverage is a moving window, not a full archive.
+Publisher attribution is retained. Review publisher feed terms before any
+public redistribution or commercial deployment.
 
-The trainer removes normalized duplicates and conflicting training labels,
-limits the vocabulary to 20,000 features, and learns weights for 20 topics.
-Inputs with insufficient known vocabulary are left unclassified. Scores are not
-calibrated probabilities. The validation split is not chronological, near-duplicate
-stories may remain, and performance on current BBC/CNBC headlines is unmeasured.
-
-## News and event studies
-
-From the application directory, collect a feed snapshot or this hour's briefing:
+With the virtual environment active, collect once from the app folder:
 
 ```bash
-cd algorithmic_trading
-../.venv/bin/python -m flask --app app news-fetch
-../.venv/bin/python -m flask --app app briefing-refresh
+flask --app app news-fetch
+flask --app app news-fetch --source cnbc-top
 ```
 
-The briefing command skips an already claimed UTC hour. Collection failures and
-unavailable Ollama are recorded instead of being presented as a complete report.
+The next app startup adds only the new `news_articles` table through the
+existing `create_all()` mechanism; no existing trading tables are changed.
+Collection is manual. Web startup and GET requests never fetch feeds.
+Each source is isolated: failure is reported and other feeds still run.
+Repeated collection deduplicates per source and canonical publisher URL.
+Existing observations remain unchanged when a publisher revises a headline;
+revision capture and cross-publisher story clustering are future work.
 
-Find an article ID through `/api/news`, then link it to a reviewed company and
-event category. Replace `123` with an existing article ID:
+Read the stored metadata:
+
+```text
+GET /api/news/sources
+GET /api/news?limit=20
+GET /api/news?ticker=MSFT
+GET /api/news?q=chip+export&topic=Politics&start=2026-11-01&end=2026-11-22
+GET /api/news?person=jim-cramer
+```
+
+Results are newest published first with a `total`. Pass `offset` to retrieve
+the next page; limit is 1–100. `ticker` matches the symbol as written in the
+text and, for the companies named in `paper_replay.ALIASES`, the company name.
+`topic` is the label the local classifier stored when the article was
+collected. Unknown publication times stay null rather than being replaced
+with retrieval time.
+
+Merck & Co. (NYSE: MRK) is the first company focus. MRK, Merck & Co.,
+Keytruda and Gardasil mentions are explicit candidates; bare "Merck" is
+marked ambiguous. Merck KGaA/Group/Darmstadt references alone are excluded.
+These keyword flags are candidates, not verified claims. A Cramer mention
+does not prove he made a statement or recommendation. No contrarian trading
+strategy, sentiment scoring or automatic news trades are implemented.
+
+Source reliability, claim confidence, market relevance and expected impact
+are separate null fields until their methodologies exist. A later increment
+can add carefully selected smaller outlets, primary Merck disclosures, and
+attributed Cramer statements with fixed observation times for evaluation.
+The dashboard has no news panel yet; this increment provides the parser,
+storage, command and API.
+
+Offline regression checks (temporary in-memory databases):
 
 ```bash
-../.venv/bin/python -m flask --app app event-link 123 MRK --category guidance
-../.venv/bin/python -m flask --app app event-prices-import /path/to/prices.csv --source provider-name
-../.venv/bin/python -m flask --app app event-report --ticker MRK --category guidance --source provider-name --benchmark SPY
+python test_security_trading.py
+python test_news.py
 ```
 
-Price files use `ticker,timestamp,price` columns. Timestamps must include a timezone.
-Include both the stock and benchmark. Use actual observation times or minute-bar
-end times, not download times. Use a consistent price-adjustment convention.
-Imports are limited to 100,000 rows and reject conflicting observations atomically.
+## API overview
 
-The report measures returns at 1, 5, 15, and 60 elapsed minutes, subtracts benchmark
-returns, and finds the first observed move beyond a configurable threshold
-(default 1 percentage point). Baseline and endpoint prices must be recent enough;
-gaps invalidate response-time estimates. Closed sessions are not interpreted as
-slow reactions. Daily and multi-session response measurements are not implemented.
-
-Monthly summaries include coverage, response rates, and median response time among
-responders. These are descriptive research measurements, not causal findings or
-trading signals. Later observations are outcome labels and must not become
-prediction-time features.
-
-## Assistant and account context
-
-The chat API takes the selected `user_id`, a message, and up to six history
-messages. It reads that paper account's cash, up to 20 open positions, and 20
-recent trades. Missing prices remain unavailable rather than becoming zero.
-Private account records are supplied only to the local model for that response;
-they are not written into shared briefings or used to train the news classifier.
-
-The selected database username is used for chat. Shared briefings do not have a
-personal greeting. The model has no tools for placing orders. Trader selection
-is not authentication.
-
-## Main endpoints
-
-| Method | Path | Purpose |
+| Method | Path | Description |
 |---|---|---|
-| POST | `/api/users` | Create a paper account |
-| GET | `/api/account/<user_id>` | Cash, positions, and cached valuation |
-| GET/POST | `/api/quote/<ticker>` | Read or refresh a quote |
-| GET | `/api/chart/<ticker>?range=24h` | Stored price chart |
-| POST | `/api/trades` | Place a paper order at a server-held price |
-| GET | `/api/trades?user_id=1` | Selected account's trade history |
-| GET | `/api/performance?user_id=1` | Account equity curve |
-| GET | `/api/risk/<ticker>` | Rule-based risk assessment |
-| GET | `/api/news` | Collected headlines and provenance |
-| GET | `/api/events/<event_id>/response?source=provider-name` | Event response measurements |
-| GET | `/api/assistant/briefings` | Latest 24 saved briefings |
-| POST | `/api/assistant/chat` | Local model response using account and market evidence |
+| POST | `/api/users` | Create a user + virtual cash account (default $100,000) |
+| GET | `/api/account/<user_id>` | Cash balance, positions, total equity |
+| GET | `/api/quote/<ticker>` | Newest stored quote with its age; never calls Finnhub |
+| POST | `/api/quote/<ticker>` | Ask Finnhub now and store the quote if it moved |
+| GET | `/api/quotes?tickers=AAPL,MSFT` | Newest stored quote for several symbols |
+| GET | `/api/symbols?q=` | Search market symbols |
+| GET | `/api/chart/<ticker>?range=24h` | Stored prices for 24h/1w/1m/1y/all, or `start=`/`end=` |
+| GET/POST | `/api/watchlist` | List watched symbols with what is stored; add one |
+| DELETE | `/api/watchlist/<ticker>` | Stop collecting a symbol; its history stays |
+| POST | `/api/prices/backfill` | Download the hourly bars the watchlist is missing |
+| POST | `/api/trades` | Execute a simulated BUY/SELL against virtual cash |
+| GET | `/api/trades?user_id=` | Trade history |
+| GET | `/api/positions?user_id=` | Current holdings with live valuation |
+| GET | `/api/performance?user_id=` | Equity curve + gain/loss summary |
+| GET | `/api/risk/<ticker>` | Local risk/volatility/signal assessment for one ticker |
+| GET | `/api/risk/portfolio?user_id=` | Risk rollup across a user's whole portfolio |
+| GET | `/api/overview` | Every table: row count, first and last timestamp |
+| GET | `/api/coverage` | Rows written per UTC day in each table |
+| GET | `/api/news` | Saved articles, newest published first: `q`, `source`, `topic`, `ticker`, `start`, `end`, `offset` |
+| GET | `/api/assistant/briefings` | All briefings, paged; `/<id>` returns report and evidence |
+| POST | `/api/assistant/collect` | One collection now: news, quotes, briefing |
+| GET/POST | `/api/events` | List events; create one from an article and ticker |
+| GET | `/api/events/<id>/response` | Price response from stored samples or bars |
 
-## Tests
+History routes are newest first and return `total`. Every timestamp is
+ISO-8601 UTC ending in `Z`; `start` and `end` accept that or epoch milliseconds.
 
-From this directory, with the virtual environment at the repository root:
+Pages: `/` is the dashboard, `/static/explorer.html` pages through the raw rows
+of every table with a CSV download and lists the days that have data, `/research/ptc` opens the PTC example and
+any stored event, and `/quantitator` lists the Quantitator paper decisions.
 
-```bash
-DATABASE_URL=sqlite:///:memory: ../.venv/bin/python -m unittest discover -p 'test_*.py'
-DATABASE_URL=sqlite:///:memory: ../.venv/bin/python test_quote_history.py
-DATABASE_URL=sqlite:///:memory: ../.venv/bin/python test_simulation.py
-```
+## How the risk advisor works
 
-The tests use isolated databases and mocked providers. They cover account and
-trade validation, quote history, feed parsing, event timing, import rollback,
-assistant account scoping, scheduler entrypoints, and maintenance regressions.
-The two script-based smoke tests are run separately because unittest discovery
-does not execute their `main()` functions.
+`risk_engine.py` is pure Python/pandas math over cached price history — no
+external API calls, no black box:
+
+- **Volatility**: standard deviation of daily returns, annualized
+- **Average true range**: mean daily high-low range as % of close
+- **Momentum**: 5-day vs 20-day moving average gap
+- **Drawdown**: worst peak-to-trough decline in the lookback window
+- **Risk level** (Low/Medium/High) and a BUY/HOLD/SELL **signal**, each with
+  a plain-English `reasoning` list explaining exactly which numbers drove it
+
+This is a heuristic for the simulation, not investment advice.
+
+## Local history behavior
+
+- Only the watchlist decides what is collected. Reading a chart or a quote
+  never adds a symbol and never calls Finnhub.
+- While `python run.py` (or `worker.py`) is active, watched tickers are checked
+  every 30 seconds by default. Change `QUOTE_SAMPLE_INTERVAL_SECONDS` in `.env`.
+  A check stores a row only when the price or its market time has changed,
+  plus one row for the last moment the old quote was seen. A chart places a
+  sample at its market time, not at the time it was collected.
+- Each cycle checks at most 25 tickers by default. Larger watchlists rotate
+  fairly across cycles; adjust `QUOTE_SAMPLE_MAX_PER_CYCLE` cautiously.
+- `flask --app app backfill-prices` downloads free hourly bars from Yahoo for
+  every watched ticker into the `prices` table, so days nobody sampled are
+  still covered. Run it again at any time; it only adds what is missing.
+- A chart shows samples and hourly bars on one time axis, each point labelled
+  with its source. Named ranges end at the ticker's newest stored point. A
+  window with more than about 1,500 points is thinned to the lowest and
+  highest point of each slice of time; `raw_points` says how many it holds,
+  and asking for a narrower `start`/`end` returns the raw points.
+- The risk advisor uses one bar per trading day built from those prices and
+  refuses to rate a symbol whose last 21 stored days are not consecutive.

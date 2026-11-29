@@ -8,6 +8,8 @@ A Flask web app for virtual trading accounts with portfolio analytics.
 - Scheduled Finnhub market-data collection with rate-aware ticker rotation
 - Multi-range historical price charts
 - Rule-based risk signals: concentration, cash exposure, unrealized loss
+- The Quantitator: a news-driven paper-trading engine with its own locally trained models, compared
+  version against version on the same test window
 
 ## Tech stack
 Python, Flask, SQLite, REST APIs, JavaScript, HTML/CSS
@@ -20,8 +22,9 @@ Python, Flask, SQLite, REST APIs, JavaScript, HTML/CSS
 - Paper accounts with cash balances, positions, trade history, and equity curves.
 - Finnhub quote collection and charts built from locally stored observations.
 - A rule-based risk assessment using daily price history.
-- BBC and CNBC feed collection with publication times, retrieval times, and source links.
-- Hourly briefings saved in the database, with explicit source failures and data timestamps.
+- BBC, CNBC, Federal Reserve, Google News and Yahoo Finance feed collection with publication times,
+  retrieval times, and source links.
+- Briefings every five minutes saved in the database, with explicit source failures and data timestamps.
 - A financial-news topic classifier trained locally from labeled examples.
 - Qwen chat through Ollama, with read-only access to the selected paper account.
 - Event studies comparing news timestamps with stock and benchmark price observations.
@@ -44,8 +47,32 @@ rare topics performed poorly. These are classification results, not stock-return
 or trading results. See the [evaluation record](algorithmic_trading/docs/news-model-evaluation.json)
 and [training instructions](algorithmic_trading/README.md#train-the-news-classifier).
 
-A model that predicts market response to news has not been trained yet. The
-current event-study code provides measurements for that work.
+## The Quantitator
+
+The Quantitator is a news-driven trading engine on its own $100,000 paper account,
+separate from the user accounts. Every five minutes it reads new headlines that name
+an S&P 500 or watched company, judges them with its own locally trained models (not
+an LLM), and decides what to buy, hold, or sell. Qwen only relays its decisions in chat.
+
+Every release is a new version. Each version trades live in its own ledger and is
+also replayed over the same fixed test window (Oct 20 – Nov 20, 2026), so the
+`/quantitator` page compares every version on identical news and prices, against SPY.
+It also keeps a record of each news channel: how often it was first with a story and
+how often it was right.
+
+**v1** was a simple momentum rule: a headline naming one of 14 watched stocks, plus a
+0.5% price rise, bought $5,000, and each stock had its own $100,000. Over the test
+window it lost 0.7% while SPY fell about 10%.
+
+Later versions are private. On the same test window the latest one ended up 4.6%,
+though a single trade accounts for most of that gain, so it does not yet demonstrate
+a profitable strategy.
+
+![Every Quantitator version against SPY on the same test window](docs/quantitator-versions.png)
+
+The trading engine (`quantitator.py`) and its live price stream are not part of this
+repository. Without them the rest of Quantify runs normally, and the Quantitator page
+says the engine is private.
 
 ## Run locally
 
@@ -86,7 +113,7 @@ as unclassified. The ordinary trading and collection features remain available.
 
 `run.py` starts the web application and background collection. Watched symbols
 are sampled every 30 seconds by default. The news briefing runs on startup and
-then hourly, with at most one collection per UTC hour.
+then every five minutes, with at most one collection per five-minute slot.
 
 For collection without the web server:
 

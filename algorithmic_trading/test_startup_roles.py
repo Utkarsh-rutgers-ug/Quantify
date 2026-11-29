@@ -19,10 +19,11 @@ class StartupRoleTests(unittest.TestCase):
 
         with patch.object(run, "start_quote_sampler") as start_sampler, patch.object(
             run.app, "run"
-        ) as flask_run:
+        ) as flask_run, patch.object(run, "price_stream") as stream:
             run.main()
 
         start_sampler.assert_called_once_with(run.app)
+        stream.start.assert_called_once_with(run.app)
         flask_run.assert_called_once_with(debug=True, use_reloader=False, port=5001)
 
     def test_worker_main_runs_quote_sampler_worker(self):

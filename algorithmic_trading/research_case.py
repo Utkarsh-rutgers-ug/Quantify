@@ -15,7 +15,7 @@ def snapshot():
 
 @case.get("/research/ptc")
 def view():
-    return render_template("event.html", event=snapshot(), live=True)
+    return render_template("event.html", event=snapshot())
 
 
 @case.post("/api/research/ptc/chat")
@@ -53,6 +53,9 @@ def discuss():
             keys = json.loads(selection)
         except ValueError:
             keys = None
+        if isinstance(keys, list):
+            # Qwen often answers [{"key": "topic", "value": ...}] instead of ["topic"].
+            keys = [k.get("key") if isinstance(k, dict) else k for k in keys]
         if not isinstance(keys, list) or any(not isinstance(k, str) or k not in cards for k in keys):
             return {"answer": "Qwen could not select a verified answer. The measured results are shown below.\n\n" + "\n".join(facts)}
         if not keys:

@@ -29,7 +29,7 @@ class RiskHistoryTests(unittest.TestCase):
     def test_new_quote_returns_explanation(self):
         app = create_app()
         with app.app_context():
-            db.session.add(QuoteSample(ticker="QQQ", timestamp=datetime(2026, 10, 4, 16), price=749.58))
+            db.session.add(QuoteSample(ticker="QQQ", timestamp=datetime(2026, 10, 5, 16), price=749.58))
             db.session.commit()
             response = app.test_client().get("/api/risk/QQQ")
             self.assertEqual(response.status_code, 404)

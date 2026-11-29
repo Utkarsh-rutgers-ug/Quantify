@@ -10,7 +10,10 @@ from statistics import median
 import click
 from flask import Blueprint, request
 from sqlalchemy import tuple_, insert
-from models import db, NewsArticle
+from models import db, NewsArticle, Price, QuoteSample, WatchedTicker, utcnow, iso
+
+# Where study() may read prices. Any other source name is a CSV import in event_prices.
+STORES = {"samples": (QuoteSample, QuoteSample.price), "bars": (Price, Price.close)}
 
 
 class EventPrice(db.Model):
@@ -20,7 +23,7 @@ class EventPrice(db.Model):
     source = db.Column(db.String(80), nullable=False)
     timestamp = db.Column(db.DateTime, nullable=False)
     price = db.Column(db.Float, nullable=False)
-    imported_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    imported_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     __table_args__ = (db.UniqueConstraint("ticker", "source", "timestamp"),)
 
 
@@ -30,7 +33,7 @@ class NewsEvent(db.Model):
     article_id = db.Column(db.Integer, db.ForeignKey("news_articles.id"), nullable=False)
     ticker = db.Column(db.String(20), nullable=False)
     category = db.Column(db.String(80), nullable=False)
-    linked_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    linked_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     __table_args__ = (db.UniqueConstraint("article_id", "ticker"),)
 
 
@@ -61,7 +64,7 @@ def import_prices(stream, source):
             if number > 100001:
                 raise ValueError("Import at most 100,000 rows per file.")
             ticker, stamp, price = symbol(row["ticker"]), utc(row["timestamp"]), float(row["price"])
-            if not math.isfinite(price) or price <= 0 or stamp > datetime.utcnow():
+            if not math.isfinite(price) or price <= 0 or stamp > utcnow():
                 raise ValueError(f"Invalid price or future timestamp on row {number}.")
             key = (ticker, stamp)
             if key in incoming and incoming[key] != price:
@@ -165,6 +168,36 @@ def measure(stock, benchmark, start, as_of, threshold=0.01):
     return result
 
 
+def samples_between(ticker, first, last):
+    """Stored quote samples as (time, price) pairs, with the quiet stretches filled in.
+
+    An unchanged quote is stored only at the first and the last moment it was
+    seen. Between two such identical rows the price did not move, so it is
+    repeated there every 30 seconds. A stretch nobody sampled stays empty.
+    """
+    query = db.session.query(
+        QuoteSample.timestamp, QuoteSample.price, QuoteSample.open, QuoteSample.high,
+        QuoteSample.low, QuoteSample.previous_close, QuoteSample.market_time,
+    ).filter(QuoteSample.ticker == ticker)
+    before = query.filter(QuoteSample.timestamp < first).order_by(QuoteSample.timestamp.desc()).first()
+    after = query.filter(QuoteSample.timestamp > last).order_by(QuoteSample.timestamp).first()
+    rows = query.filter(QuoteSample.timestamp.between(first, last)).order_by(QuoteSample.timestamp).all()
+    rows = [tuple(row) for row in (before, *rows, after) if row]
+    watched = WatchedTicker.query.filter_by(ticker=ticker).one_or_none()
+    if rows and after is None and watched and watched.last_sampled_at and watched.last_sampled_at > rows[-1][0]:
+        # The newest quote was still unchanged at the last collection.
+        rows.append((watched.last_sampled_at,) + rows[-1][1:])
+    points = []
+    for row, later in zip(rows, rows[1:] + [None]):
+        points.append(row[:2])
+        if later and later[1:] == row[1:]:
+            repeat = max(row[0] + timedelta(seconds=30), first)
+            while repeat < later[0] and repeat <= last:
+                points.append((repeat, row[1]))
+                repeat += timedelta(seconds=30)
+    return [point for point in points if first <= point[0] <= last]
+
+
 def study(event, source, benchmark="SPY", threshold=0.01, clock="published", as_of=None):
     if clock not in ("published", "received"):
         raise ValueError("clock must be published or received.")
@@ -178,36 +211,94 @@ def study(event, source, benchmark="SPY", threshold=0.01, clock="published", as_
     info = {"event_id": event.id, "article_id": article.id, "ticker": event.ticker,
             "category": event.category, "source_url": article.url, "price_source": source,
             "benchmark": benchmark, "event_clock": clock,
-            "published_at": article.published_at.isoformat() + "Z" if article.published_at else None,
-            "received_at": article.retrieved_at.isoformat() + "Z",
+            "published_at": iso(article.published_at), "received_at": iso(article.retrieved_at),
             "research_only": True, "method": "excess-return-v1"}
     if start is None:
         return dict(info, status="missing_publication_time")
-    as_of = as_of or datetime.utcnow()
-    rows = EventPrice.query.filter(EventPrice.source == source,
-        EventPrice.ticker.in_([event.ticker, benchmark]),
-        EventPrice.timestamp >= start - timedelta(seconds=60),
-        EventPrice.timestamp <= min(as_of, start + timedelta(minutes=60))
-    ).order_by(EventPrice.timestamp).all()
-    stock = [(r.timestamp, r.price) for r in rows if r.ticker == event.ticker]
-    market = [(r.timestamp, r.price) for r in rows if r.ticker == benchmark]
+    as_of = as_of or utcnow()
+    model, price = STORES.get(source, (EventPrice, EventPrice.price))
+    stored = db.session.query(model.ticker, model.timestamp, price)
+    if model is EventPrice:
+        stored = stored.filter(EventPrice.source == source)
+    if stored.filter(model.ticker == event.ticker).first() is None:
+        return dict(info, status="no_prices_for_source")
+    first, last = start - timedelta(seconds=60), min(as_of, start + timedelta(minutes=60))
+    if model is QuoteSample:
+        stock, market = samples_between(event.ticker, first, last), samples_between(benchmark, first, last)
+    else:
+        rows = stored.filter(model.ticker.in_([event.ticker, benchmark]),
+            model.timestamp >= first, model.timestamp <= last).order_by(model.timestamp).all()
+        stock = [(stamp, value) for ticker, stamp, value in rows if ticker == event.ticker]
+        market = [(stamp, value) for ticker, stamp, value in rows if ticker == benchmark]
     return dict(info, **measure(stock, market, start, as_of, threshold))
+
+
+def link_event(article_id, ticker, category):
+    """Mark a saved article as an event for one company. Linking twice returns the first link."""
+    ticker = symbol(ticker)
+    if db.session.get(NewsArticle, article_id) is None:
+        raise ValueError("Article not found.")
+    if not category.strip() or len(category) > 80:
+        raise ValueError("Category must contain 1–80 characters.")
+    event = NewsEvent.query.filter_by(article_id=article_id, ticker=ticker).first()
+    if event and event.category != category:
+        raise ValueError("Existing category differs; review the existing event.")
+    if event is None:
+        event = NewsEvent(article_id=article_id, ticker=ticker, category=category)
+        db.session.add(event)
+        db.session.commit()
+    return event
 
 
 def register(app):
     api = Blueprint("event_study", __name__)
 
+    @api.get("/api/events")
+    def events():
+        limit = min(max(request.args.get("limit", 50, type=int), 1), 500)
+        before_id = request.args.get("before_id", type=int)
+        query = db.session.query(NewsEvent, NewsArticle).join(NewsArticle, NewsArticle.id == NewsEvent.article_id)
+        if request.args.get("ticker"):
+            query = query.filter(NewsEvent.ticker == request.args["ticker"].strip().upper())
+        total = query.count()
+        if before_id:
+            query = query.filter(NewsEvent.id < before_id)
+        rows = query.order_by(NewsEvent.id.desc()).limit(limit + 1).all()
+        page = rows[:limit]
+        return {"events": [{"id": event.id, "article_id": article.id, "ticker": event.ticker,
+                            "category": event.category, "linked_at": iso(event.linked_at),
+                            "title": article.title, "source": article.source_name, "url": article.url,
+                            "published_at": iso(article.published_at), "received_at": iso(article.retrieved_at)}
+                           for event, article in page],
+                "total": total, "next_before_id": page[-1][0].id if len(rows) > limit else None}
+
+    @api.post("/api/events")
+    def create_event():
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or type(data.get("article_id")) is not int or not all(
+                isinstance(data.get(key), str) for key in ("ticker", "category")):
+            return {"error": "Expected a JSON object with article_id, ticker and category"}, 400
+        try:
+            event = link_event(data["article_id"], data["ticker"], data["category"])
+        except ValueError as exc:
+            return {"error": str(exc)}, 400
+        return {"id": event.id, "article_id": event.article_id, "ticker": event.ticker,
+                "category": event.category, "linked_at": iso(event.linked_at)}, 201
+
     @api.get("/api/events/<int:event_id>/response")
     def response(event_id):
+        """How the price moved in the hour after the event. source is samples
+        (default), bars, or the name of a CSV import."""
         event = db.session.get(NewsEvent, event_id)
         if event is None:
             return {"error": "Event not found."}, 404
-        source = request.args.get("source", "").strip()
-        if not source:
-            return {"error": "Specify the price source."}, 400
         try:
-            return study(event, source, request.args.get("benchmark", "SPY"),
-                         float(request.args.get("threshold", "0.01")),
+            threshold = float(request.args.get("threshold", "0.01"))
+        except ValueError:
+            return {"error": "threshold must be a number."}, 400
+        try:
+            return study(event, request.args.get("source", "samples").strip() or "samples",
+                         request.args.get("benchmark", "SPY"), threshold,
                          request.args.get("clock", "published"))
         except ValueError as exc:
             return {"error": str(exc)}, 400
@@ -231,21 +322,9 @@ def register(app):
     def event_link(article_id, ticker, category):
         """Link an existing news article to a reviewed company and event category."""
         try:
-            ticker = symbol(ticker)
+            click.echo(f"Event {link_event(article_id, ticker, category).id}")
         except ValueError as exc:
             raise click.ClickException(str(exc)) from exc
-        if db.session.get(NewsArticle, article_id) is None:
-            raise click.ClickException("Article not found.")
-        if not category.strip() or len(category) > 80:
-            raise click.ClickException("Category must contain 1–80 characters.")
-        event = NewsEvent.query.filter_by(article_id=article_id, ticker=ticker).first()
-        if event and event.category != category:
-            raise click.ClickException("Existing category differs; review the existing event.")
-        if event is None:
-            event = NewsEvent(article_id=article_id, ticker=ticker, category=category)
-            db.session.add(event)
-            db.session.commit()
-        click.echo(f"Event {event.id}")
 
     @app.cli.command("event-report")
     @click.option("--ticker", required=True)

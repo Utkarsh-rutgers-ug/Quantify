@@ -1,29 +1,267 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PTC event study · Quantify</title>
-<style>
-*{box-sizing:border-box}body{max-width:840px;margin:auto;padding:36px 5%;background:#101a21;color:#e7f0f3;font:16px/1.55 system-ui}a{color:#79ded0}h1{font-size:clamp(28px,5vw,44px);line-height:1.12}small,figcaption{color:#b5c9d1}figure{margin:20px 0}canvas{width:100%;height:240px}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{padding:9px 4px;border-bottom:1px solid #40535b;text-align:right}th:first-child,td:first-child{text-align:left}input,button{padding:10px;font:inherit}input{width:min(100%,480px)}output{display:block;white-space:pre-wrap;margin-top:12px}
-</style><main>
-{% if live %}<a href="/">← Quantify dashboard</a>{% else %}<small>Quantify · Event research</small>{% endif %}
-<h1>PTC expands its federal software offerings</h1>
-<p>November 19, 2026 · 9:56 a.m. Eastern · {{event.classification.topic}}</p>
-<p>PTC announced an expansion of its FedRAMP offerings. Quantitator’s local news classifier assigned the topic above. The study starts at the wire publication minute.</p>
-<p><a href="{{event.source_url}}">PTC announcement</a> · <a href="{{event.wire}}">Wire record</a></p>
-<h2>The first trading hour</h2>
-<figure><canvas id="plot" width="760" height="240" aria-label="PTC and SPY percentage changes from the pre-announcement close"></canvas><figcaption>Minute closes relative to 9:55 a.m. Eastern. PTC in teal, SPY in gold. Gaps mark missing bars.</figcaption></figure>
-<table><thead><tr><th>Elapsed</th><th>PTC</th><th>SPY</th><th>Difference¹</th></tr></thead><tbody>
-{% for w in event.windows %}<tr><td>{{w.minutes}} min</td><td>{{'%+.3f'|format(w.PTC.pct)}}%</td><td>{{'%+.3f'|format(w.SPY.pct)}}%</td><td>{{'%+.3f'|format(w.excess_pp)}} pp</td></tr>{% endfor %}
-</tbody></table>
-<p>¹ PTC return minus SPY return, in percentage points. Missing intermediate prices prevent a reliable estimate of the first threshold crossing. Other news and market conditions could also have influenced prices.</p>
-<p>At 15 minutes, both had fallen. PTC fell less than SPY. By the end of the hour their returns differed by about 1.14 percentage points.</p>
-<details><summary>Inspect the prices</summary><p>Yahoo Finance one-minute closes, USD. Each timestamp marks the end of its minute. Baseline closes were PTC {{'%.4f'|format(event.windows[0].PTC.base)}} and SPY {{'%.4f'|format(event.windows[0].SPY.base)}}.</p><table><tr><th>End (UTC)</th><th>PTC ($)</th><th>SPY ($)</th></tr>{% for w in event.windows %}<tr><td>{{w.PTC.end[11:16]}}</td><td>{{'%.4f'|format(w.PTC.close)}}</td><td>{{'%.4f'|format(w.SPY.close)}}</td></tr>{% endfor %}</table></details>
-{% if live %}<h2>Ask Qwen about this event</h2><form><label for="q">Question</label><br><input id="q" required maxlength="2000" value="How did PTC compare with SPY after 15 minutes?"> <button>Ask Qwen</button></form><output aria-live="polite"></output>
-<script>document.querySelector('form').onsubmit=async e=>{e.preventDefault();const button=e.target.querySelector('button'),out=document.querySelector('output');button.disabled=true;out.textContent='Reading event evidence…';try{const r=await fetch('/api/research/ptc/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:document.querySelector('#q').value})});const d=await r.json();out.textContent=d.answer||d.error}catch{out.textContent='Could not reach the local app.'}finally{button.disabled=false}};</script>{% endif %}
-</main><script>
-const series={{event.chart|tojson}},canvas=document.querySelector('#plot'),ctx=canvas.getContext('2d');
-const values=Object.values(series).flat().map(p=>p[1]).filter(v=>v!==null);
-const lo=Math.floor(Math.min(...values)*2)/2,hi=Math.ceil(Math.max(...values)*2)/2;
-const x=m=>56+(m+1)*675/61,y=v=>194-(v-lo)*160/(hi-lo);
-ctx.font='14px system-ui';ctx.fillStyle='#bdd1d7';
-for(let v=lo;v<=hi;v+=0.5){ctx.fillText(v+'%',2,y(v)+4);ctx.strokeStyle='#364650';ctx.beginPath();ctx.moveTo(54,y(v));ctx.lineTo(735,y(v));ctx.stroke()}
-for(const m of [0,15,30,45,60])ctx.fillText(m+'m',x(m)-12,222);
-for(const [ticker,color] of [['PTC','#79ded0'],['SPY','#f3bc65']]){ctx.strokeStyle=color;ctx.fillStyle=color;ctx.lineWidth=2;let prev=null;for(const [m,v] of series[ticker]){if(v===null){prev=null;continue}if(prev){ctx.beginPath();ctx.moveTo(...prev);ctx.lineTo(x(m),y(v));ctx.stroke()}ctx.fillRect(x(m)-1,y(v)-1,2,2);prev=[x(m),y(v)]}}
-</script></html>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Quantify — Event Study</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/quantify.css">
+</head>
+<body>
+
+<div class="app">
+
+  <div class="topbar">
+    <div class="brand">
+      <span class="mark">QUANTIFY<span class="dot">·</span>SIM</span>
+      <span class="sub">Event Study</span>
+    </div>
+    <nav class="nav">
+      <a href="/">Dashboard</a>
+      <a href="/static/explorer.html">Data explorer</a>
+      <a href="/quantitator">Quantitator</a>
+      <a href="/research/ptc" class="here">Event study</a>
+    </nav>
+  </div>
+
+  <div class="grid" style="margin-top:10px">
+    <div class="col-main">
+
+      <div class="panel primary-chart-panel">
+        <div class="panel-head">
+          <h2 id="studyTitle">Event</h2>
+          <span class="pill pill-hold" id="studyStatus"></span>
+        </div>
+        <p class="note" id="studyFacts"></p>
+        <form class="toolbar" id="measureForm" hidden>
+          <label>Prices <input id="mSource" list="priceSources" value="samples" style="width:110px"></label>
+          <datalist id="priceSources"><option value="samples">stored quote samples</option><option value="bars">stored hourly bars</option></datalist>
+          <label>Benchmark <input id="mBenchmark" value="QQQ" maxlength="10" style="width:70px;text-transform:uppercase"></label>
+          <label>Threshold <input id="mThreshold" type="number" value="0.01" min="0.001" max="1" step="0.001" style="width:80px"></label>
+          <label>Clock <select id="mClock"><option value="published">published</option><option value="received">received</option></select></label>
+          <button class="btn btn-small btn-primary" type="submit">Measure</button>
+        </form>
+        <div class="chart-meta" id="chartNote"></div>
+        <div class="time-chart" id="studyChart" style="height:300px"></div>
+        <div class="table-scroll"><table id="returnsTable"></table></div>
+        <p class="note" id="studyNote"></p>
+      </div>
+
+      <div class="panel" id="examplePrices">
+        <div class="panel-head"><h2>Prices behind the example</h2><span class="hint">{{event.price_source}}, USD</span></div>
+        <p class="note">Each timestamp marks the end of its minute. Baseline closes were PTC {{'%.4f'|format(event.windows[0].PTC.base)}} and SPY {{'%.4f'|format(event.windows[0].SPY.base)}}.</p>
+        <div class="table-scroll"><table>
+          <thead><tr><th>End (UTC)</th><th class="right">PTC ($)</th><th class="right">SPY ($)</th></tr></thead>
+          <tbody>{% for w in event.windows %}<tr><td>{{w.PTC.end[11:16]}}</td><td class="right">{{'%.4f'|format(w.PTC.close)}}</td><td class="right">{{'%.4f'|format(w.SPY.close)}}</td></tr>{% endfor %}</tbody>
+        </table></div>
+      </div>
+
+    </div>
+
+    <div class="col-side">
+      <div class="panel">
+        <div class="panel-head"><h2>Events</h2><span class="hint" id="eventsHint"></span></div>
+        <div class="table-scroll"><table id="eventsTable"></table></div>
+        <div class="pager" id="eventsPager"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>Mark an article as an event</h2></div>
+        <p class="note">Any saved article can be measured this way, on the stored quote samples. Only the PTC example was built by hand, from minute bars.</p>
+        <div class="panel-body">
+          <form id="findForm" class="ticket-row">
+            <div class="field"><label for="findQ">Find a saved article</label><input id="findQ" placeholder="Words in the headline"></div>
+            <button class="btn btn-small" type="submit" style="align-self:flex-end">Find</button>
+          </form>
+          <form id="linkForm">
+            <div class="ticket-row"><div class="field"><label for="linkArticle">Article</label><select id="linkArticle" required></select></div></div>
+            <div class="ticket-row">
+              <div class="field"><label for="linkTicker">Ticker</label><input id="linkTicker" required maxlength="10" style="text-transform:uppercase"></div>
+              <div class="field" style="flex:2"><label for="linkCategory">Category</label><input id="linkCategory" required maxlength="80" placeholder="product announcement"></div>
+            </div>
+            <button class="btn btn-primary" type="submit" style="width:100%">Create event</button>
+            <div class="ticket-error" id="linkError" role="alert"></div>
+          </form>
+        </div>
+      </div>
+
+      <div class="panel" id="examplePanel">
+        <div class="panel-head"><h2>Ask Qwen about the PTC example</h2><span class="hint">local AI</span></div>
+        <div class="panel-body">
+          <form id="askForm">
+            <div class="ticket-row"><div class="field"><label for="askQ">Question</label><input id="askQ" required maxlength="2000" value="How did PTC compare with SPY after 15 minutes?"></div></div>
+            <button class="btn btn-small" type="submit">Ask Qwen</button>
+          </form>
+          <div class="chat" id="askOut" aria-live="polite" style="margin-top:10px"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script src="/static/quantify.js"></script>
+<script src="/static/chart.js"></script>
+<script>
+const example = {{event|tojson}};
+let openEvent = null;    // the stored event on screen; null while the PTC example is shown
+
+const STATUS = {
+  responded: "The excess return crossed the threshold within the hour.",
+  no_response_within_window: "Prices cover the whole hour and the excess return never crossed the threshold.",
+  insufficient_coverage: "Prices are missing for part of the hour, so the first crossing cannot be timed.",
+  missing_baseline: "No price was observed within a minute before the event, so no return can be measured.",
+  missing_publication_time: "The article has no publication time.",
+  no_prices_for_source: "This price source holds nothing for the ticker.",
+  pending: "The hour after the event is not over yet.",
+};
+const share = value => (value >= 0 ? "+" : "") + (value * 100).toFixed(3) + "%";
+
+function showStudy(study, title, links, series, chartNote, start){
+  document.getElementById("studyTitle").textContent = title;
+  document.getElementById("studyStatus").textContent = study.status.replaceAll("_", " ");
+  document.getElementById("studyFacts").innerHTML =
+    `<b>${escapeHTML(study.ticker)}</b> · ${escapeHTML(study.category)} · published ${when(study.published_at)} · received ${when(study.received_at)}` +
+    `<br>${links} · prices: ${escapeHTML(study.price_source)} · benchmark ${escapeHTML(study.benchmark)} · clock starts when ${escapeHTML(study.event_clock)}`;
+  document.getElementById("chartNote").textContent = chartNote;
+  drawChart(document.getElementById("studyChart"), {
+    reset: true,
+    series,
+    markers: start ? [{t: start, label: "Event"}] : [],
+    yFormat: v => (v >= 0 ? "+" : "") + v.toFixed(2) + "%",
+  });
+  const rows = Object.entries(study.returns || {}).map(([minutes, r]) => Object.assign({minutes: Number(minutes)}, r));
+  const cell = key => r => r.status === "observed" ? `<span class="${cls(r[key])}">${share(r[key])}</span>` : escapeHTML(r.status);
+  drawTable(document.getElementById("returnsTable"), [
+    {key: "minutes", label: "Elapsed", html: r => r.minutes + " min"},
+    {key: "stock_return", label: study.ticker, right: true, html: cell("stock_return")},
+    {key: "benchmark_return", label: study.benchmark, right: true, html: cell("benchmark_return")},
+    {key: "excess_return", label: "Difference", right: true, html: cell("excess_return")},
+  ], rows, "No return could be measured.");
+  document.getElementById("studyNote").textContent = (STATUS[study.status] || "") +
+    (study.threshold ? ` Threshold ${(study.threshold * 100).toFixed(1)}% excess return over ${study.horizon_minutes} minutes.` : "") +
+    (study.first_response_minutes != null ? ` First observed crossing after ${study.first_response_minutes.toFixed(1)} minutes, ${study.response_direction}.` : "") +
+    " Difference is the stock's return minus the benchmark's. Other news and market conditions could also have moved prices; this is research only.";
+}
+
+function showExample(){
+  openEvent = null;
+  history.replaceState(null, "", location.pathname);
+  for (const id of ["examplePrices", "examplePanel"]) document.getElementById(id).hidden = false;
+  document.getElementById("measureForm").hidden = true;
+  const start = Date.parse(example.published_at);
+  const line = (ticker, color) => ({name: ticker, color, points: example.chart[ticker].map(([minute, change]) => [start + minute * 6e4, change])});
+  showStudy(example, example.title,
+    `${linkOut(example.source_url, "PTC announcement")} · ${linkOut(example.wire, "Wire record")} · topic estimate: ${escapeHTML(example.classification.topic)}`,
+    [line("SPY", "var(--amber)"), line("PTC", "var(--green)")],
+    "Minute closes relative to the close before the announcement. Gaps mark missing bars.", start);
+}
+
+// Stored prices around an event as percentage change from the first one, for the picture only.
+// The numbers in the table come from the study route.
+async function changeLine(ticker, start, color){
+  const data = await api(`/chart/${encodeURIComponent(ticker)}?start=${start - 10 * 6e4}&end=${start + 60 * 6e4}`);
+  const points = data.points.map(p => [Date.parse(p.timestamp), p.close]);
+  const base = (points.filter(p => p[0] <= start).at(-1) || points[0] || [])[1];
+  return {name: ticker, color, points: points.map(([t, close]) => [t, (close / base - 1) * 100]), gap: Infinity, stored: data.raw_points};
+}
+
+async function showEvent(event){
+  openEvent = event;
+  history.replaceState(null, "", "#event=" + event.id);
+  for (const id of ["examplePrices", "examplePanel"]) document.getElementById(id).hidden = true;
+  document.getElementById("measureForm").hidden = false;
+  try {
+    const study = await api(`/events/${event.id}/response?${query({source: "mSource", benchmark: "mBenchmark", threshold: "mThreshold", clock: "mClock"})}`);
+    const start = Date.parse(study.event_clock === "received" ? study.received_at : study.published_at);
+    const series = start ? [await changeLine(study.benchmark, start, "var(--amber)"), await changeLine(study.ticker, start, "var(--green)")] : [];
+    if (openEvent !== event) return;
+    showStudy(study, event.title, `${linkOut(event.url, event.source || "Article")} · event #${event.id} · article #${event.article_id}`, series,
+      series.length ? `Stored prices from ten minutes before to an hour after: ${series[1].stored} for ${study.ticker}, ${series[0].stored} for ${study.benchmark}.` : "", start);
+  } catch(e){
+    document.getElementById("studyTitle").textContent = event.title;
+    document.getElementById("studyStatus").textContent = "error";
+    document.getElementById("studyNote").textContent = e.message;
+  }
+}
+document.getElementById("measureForm").addEventListener("submit", e => {
+  e.preventDefault();
+  if (openEvent) showEvent(openEvent);
+});
+
+let events = [];
+const eventsPager = pager(document.getElementById("eventsPager"), async before => {
+  const data = await api(`/events?limit=20${before ? "&before_id=" + before : ""}`);
+  events = data.events;
+  document.getElementById("eventsHint").textContent = `${data.total} stored + the PTC example`;
+  drawTable(document.getElementById("eventsTable"), [
+    {key: "ticker", label: "Ticker"},
+    {key: "title", label: "Event", html: e => `<div class="wrap"><a href="#" data-event="${e.id}">${escapeHTML(e.title)}</a><br><span class="hint">${escapeHTML(e.category)} · ${when(e.published_at)}</span></div>`},
+  ], [{id: "example", ticker: example.ticker, title: example.title, category: example.category + " · example", published_at: example.published_at}].concat(events),
+  "No events.");
+  return {shown: events.length, total: data.total, next: data.next_before_id};
+});
+document.getElementById("eventsTable").addEventListener("click", e => {
+  const link = e.target.closest("[data-event]");
+  if (!link) return;
+  e.preventDefault();
+  const event = events.find(row => String(row.id) === link.dataset.event);
+  if (event) showEvent(event); else showExample();
+});
+
+document.getElementById("findForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const select = document.getElementById("linkArticle");
+  try {
+    const data = await api(`/news?limit=30&${query({q: "findQ"})}`);
+    select.innerHTML = data.articles.map(a => `<option value="${a.id}">#${a.id} · ${escapeHTML(a.title)}</option>`).join("");
+    document.getElementById("linkError").textContent = data.articles.length ? "" : "No saved article matches.";
+  } catch(error){
+    document.getElementById("linkError").textContent = error.message;
+  }
+});
+document.getElementById("linkForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const error = document.getElementById("linkError");
+  error.textContent = "";
+  try {
+    const made = await api("/events", {method: "POST", body: JSON.stringify({
+      article_id: Number(document.getElementById("linkArticle").value),
+      ticker: document.getElementById("linkTicker").value.trim(),
+      category: document.getElementById("linkCategory").value.trim(),
+    })});
+    await eventsPager.first();
+    const event = events.find(row => row.id === made.id);
+    if (event) showEvent(event);
+  } catch(e){
+    error.textContent = e.message;
+  }
+});
+
+document.getElementById("askForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const button = e.target.querySelector("button"), out = document.getElementById("askOut");
+  button.disabled = true;
+  out.textContent = "Reading event evidence…";
+  try {
+    const data = await api("/research/ptc/chat", {method: "POST", body: JSON.stringify({question: document.getElementById("askQ").value})});
+    out.textContent = data.answer;
+  } catch(error){
+    out.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+async function start(){
+  document.getElementById("findForm").requestSubmit();
+  const linked = location.hash.match(/^#event=(\d+)$/);
+  await eventsPager.first(linked ? Number(linked[1]) + 1 : null);
+  const event = linked && events.find(row => String(row.id) === linked[1]);
+  if (event) showEvent(event); else showExample();
+}
+start();
+</script>
+</body>
+</html>

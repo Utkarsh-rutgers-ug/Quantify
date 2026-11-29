@@ -7,7 +7,7 @@ from unittest.mock import patch, Mock
 from datetime import timedelta
 
 from app import create_app
-from models import db, NewsArticle, User, Account, Trade, Position, QuoteSample
+from models import db, NewsArticle, User, Account, Trade, Position, QuoteSample, utcnow
 import market_assistant as assistant
 from news_model import classify, predict
 
@@ -28,7 +28,7 @@ class AssistantTests(unittest.TestCase):
         self.ctx.pop()
 
     def seed(self, age=0):
-        stamp = assistant.now() - timedelta(hours=age)
+        stamp = utcnow() - timedelta(hours=age)
         row = assistant.MarketBriefing(hour=stamp.replace(minute=0, second=0, microsecond=0),
             started_at=stamp, finished_at=stamp, status="data_only", model="test",
             evidence_json=json.dumps({"news": [], "quotes": []}), report="Stored evidence")
@@ -42,37 +42,62 @@ class AssistantTests(unittest.TestCase):
             assistant.run_briefing(self.app)
             assistant.run_briefing(self.app)
             self.assertEqual(collect.call_count, 1)
-            later = assistant.now() + timedelta(hours=1)
-            with patch.object(assistant, 'now', return_value=later):
+            later = utcnow() + timedelta(hours=1)
+            with patch.object(assistant, 'utcnow', return_value=later):
                 assistant.run_briefing(self.app)
         self.assertEqual(assistant.MarketBriefing.query.count(), 2)
 
     def test_hourly_quantitator_briefing_without_qwen(self):
-        with patch.object(assistant, 'collect_evidence', return_value={"news": [{"classification": {"topic": "Product"}}]}), \
+        self.add_article("Chipmaker unveils product", topic="Product")
+        with patch.object(assistant, 'ingest_source', return_value={"inserted": 0}), \
              patch.object(assistant, 'answer', side_effect=AssertionError("background Qwen call")) as qwen:
-            assistant.run_briefing(self.app)
+            row_id = assistant.run_briefing(self.app)
         row = assistant.MarketBriefing.query.one()
         qwen.assert_not_called()
         self.assertEqual(row.model, "Quantitator")
         self.assertEqual(row.status, "ready")
         self.assertIn("Product: 1", row.report)
-        self.assertEqual(json.loads(row.evidence_json)["news"][0]["classification"]["topic"], "Product")
+        self.assertEqual(json.loads(row.evidence_json)["news_ids"], [1])
+        listed = self.client.get('/api/assistant/briefings').json
+        self.assertEqual((listed["total"], "evidence" in listed["briefings"][0]), (1, False))
+        detail = self.client.get(f'/api/assistant/briefings/{row_id}').json
+        self.assertEqual(detail["evidence"]["news"][0]["classification"]["topic"], "Product")
+        self.assertEqual(self.client.post('/api/assistant/collect').status_code, 409)
+
+    def add_article(self, title, topic=None, age=0):
+        stamp = utcnow() - timedelta(hours=age)
+        db.session.add(NewsArticle(identity=title, source_id="test", source_name="Test",
+            feed_url="https://example.com", url="https://example.com/news", title=title,
+            summary="Headline summary", retrieved_at=stamp, published_at=stamp, topic=topic))
+        db.session.commit()
+
+    def test_briefing_keeps_every_headline_newest_first(self):
+        for age in (3, 1, 2):
+            self.add_article(f"Story from {age} hours ago", age=age)
+        with patch.object(assistant, 'ingest_source', return_value={"inserted": 0}):
+            data = assistant.collect_evidence()
+        self.assertEqual([item["article_id"] for item in data["news"]], [2, 3, 1])
+
+    def test_chat_finds_saved_news_for_the_question(self):
+        self.seed()
+        for number in range(15):
+            self.add_article(f"Local story {number}")
+        self.add_article("Asia made a big AI bet on Nvidia", age=30)
+        with patch.object(assistant, 'answer', return_value="Found it.") as model:
+            self.client.post('/api/assistant/chat', json={"user_id": 1, "message": "What nvidia news is saved?"})
+        news = model.call_args.args[1]["news"]
+        self.assertEqual([item["title"] for item in news], ["Asia made a big AI bet on Nvidia"])
+        self.assertNotIn("url", news[0])
 
     def test_feed_failure_and_separate_classifier(self):
-        db.session.add(NewsArticle(identity="1", source_id="test", source_name="Test",
-            feed_url="https://example.com", url="https://example.com/news", title="Earnings rise",
-            summary="Headline summary", retrieved_at=assistant.now(), published_at=assistant.now()))
-        db.session.commit()
+        self.add_article("Earnings rise", topic="Earnings")
         with patch.object(assistant, 'ingest_source', side_effect=RuntimeError("secret")), \
              patch.object(assistant.services, 'list_watched_tickers', return_value=["QQQ"]), \
              patch.object(assistant.services, 'fetch_and_store_quote', return_value={
-                 "price": 100., "change_percent": 1., "provider_timestamp": 1,
-                 "fetched_at": "2026-10-08T14:00:00Z"}), \
-             patch.object(assistant, 'classify', return_value={"topic": "Earnings"}) as classifier, \
+                 "price": 100., "change_percent": 1., "market_time": "1970-01-01T00:00:01Z"}), \
              patch.object(assistant, 'answer') as llm:
             data = assistant.collect_evidence()
         llm.assert_not_called()
-        classifier.assert_called_once_with("Earnings rise")
         self.assertTrue(data["quotes"][0]["market_timestamp"].startswith("1970"))
         self.assertEqual(data["news"][0]["classification"]["topic"], "Earnings")
         self.assertNotIn("secret", json.dumps(data))
@@ -128,7 +153,7 @@ class AssistantTests(unittest.TestCase):
         self.assertIsNone(context["cached_total_equity"])
         self.assertNotIn("PRIVATE", json.dumps(context))
         self.assertNotIn("portfolio_context", assistant.MarketBriefing.query.one().evidence_json)
-        db.session.add(QuoteSample(ticker="QQQ", price=110, timestamp=assistant.now()-timedelta(days=3)))
+        db.session.add(QuoteSample(ticker="QQQ", price=110, timestamp=utcnow()-timedelta(days=3)))
         db.session.commit()
         context = assistant.portfolio_context(1)
         self.assertEqual(context["cached_total_equity"], 1010)

@@ -1,8 +1,8 @@
 """
 risk_engine.py
 
-A fully local, rule-based "risk advisor". No external AI calls, no API key
-needed beyond the Alpha Vantage price history you already fetch.
+A fully local, rule-based "risk advisor". No external AI calls and no API key:
+it reads the daily bars services.daily_bars builds from stored prices.
 
 It looks at price history for a ticker and produces:
   - volatility metrics (daily stdev annualized, ATR-like range)
@@ -47,19 +47,16 @@ def _max_drawdown_pct(close: pd.Series) -> float:
 
 def assess(df: pd.DataFrame, ticker: str, lookback_days: int = 20) -> RiskAssessment:
     """
-    :param df: DataFrame with columns open, high, low, close, volume,
-               indexed by date ascending (as returned by alpha_vantage_api).
+    :param df: DataFrame with columns close, high, low,
+               indexed by trading day ascending.
     :param ticker: symbol, for labeling.
     :param lookback_days: window size for momentum / drawdown calculations.
     """
-    if df is None or df.empty:
-        raise ValueError(f"No price history available for {ticker}")
-
     required = max(lookback_days + 1, 21)
     if len(df) < required:
         raise ValueError(
             f"Not enough daily price history for {ticker}: {len(df)} of {required} "
-            "observations available. Import historical daily prices or let history accumulate. "
+            "trading days are stored. Add it to the watchlist and run flask backfill-prices. "
             "A current quote alone cannot support a risk assessment."
         )
     df = df.sort_index()

@@ -5,8 +5,9 @@ app.py and __init__.py with two different import styles -- consolidated
 here as the one source of truth.)
 """
 import os
-from flask import Flask, send_from_directory
+from flask import Flask, request, send_from_directory
 from dotenv import load_dotenv
+from sqlalchemy import inspect, text
 from models import db
 from routes import api_bp
 
@@ -19,7 +20,6 @@ def create_app():
 
     app.config["SQLALCHEMY_DATABASE_URI"] = os.getenv("DATABASE_URL", "sqlite:///trading.db")
     app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
-    app.config["ALPHA_VANTAGE_API_KEY"] = os.getenv("ALPHA_VANTAGE_API_KEY", "")
     app.config["FINNHUB_API_KEY"] = os.getenv("FINNHUB_API_KEY", "")
 
     db.init_app(app)
@@ -34,6 +34,19 @@ def create_app():
     app.register_blueprint(panel)
     from market_assistant import register as register_market_assistant
     register_market_assistant(app)
+    from services import register_commands as register_price_commands
+    register_price_commands(app)
+    try:
+        from quantitator import register_commands as register_quantitator_commands
+        register_quantitator_commands(app)
+    except ImportError:
+        pass  # the Quantitator's trading engine is private and not in the public repository
+
+    @app.errorhandler(404)
+    def not_found(error):
+        if request.path.startswith("/api/"):
+            return {"error": "No such API route."}, 404
+        return error
 
     @app.route("/")
     def index():
@@ -45,6 +58,13 @@ def create_app():
 
     with app.app_context():
         db.create_all()
+        # create_all never alters a table that already exists.
+        for table, column, kind in (("quote_samples", "market_time", "DATETIME"),
+                                    ("news_articles", "topic", "VARCHAR(40)")):
+            if column not in {c["name"] for c in inspect(db.engine).get_columns(table)}:
+                db.session.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {kind}"))
+        db.session.execute(text("DROP TABLE IF EXISTS historical_prices"))  # its importer is gone
+        db.session.commit()
 
     return app
 

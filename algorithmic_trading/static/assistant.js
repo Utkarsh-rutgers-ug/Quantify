@@ -1,83 +1,97 @@
-// Plain text rendering keeps news and model output out of executable HTML.
+// News text is inserted as text or escaped first. A model reply is escaped before its markdown is turned into tags.
 (() => {
   const history = [];
   let conversationVersion = 0;
   const select = document.getElementById('briefingSelect');
+  const day = document.getElementById('briefingDay');
   const status = document.getElementById('briefingStatus');
   const report = document.getElementById('briefingReport');
   const evidence = document.getElementById('briefingEvidence');
-  let briefings = [];
-  const time = value => value ? new Date(value).toLocaleString() : 'unknown';
+  let newestId = null;
 
-  function showBriefing() {
-    const row = briefings.find(item => String(item.id) === select.value);
+  function line(text) {
+    const p = document.createElement('p');
+    p.textContent = text;
+    evidence.append(p);
+  }
+
+  async function showBriefing() {
+    const id = select.value;
     evidence.replaceChildren();
-    if (!row) {
-      status.textContent = 'Waiting for the first five-minute collection.';
-      report.textContent = 'Start Quantify with run.py, or keep worker.py running for scheduled collection.';
+    if (!id) {
+      status.textContent = day.value ? 'No briefing was saved on that day.' : 'Waiting for the first five-minute collection.';
+      report.textContent = day.value ? '' : 'Start Quantify with run.py, keep worker.py running, or use “Run a collection now” in the watchlist.';
       return;
     }
-    status.textContent = `${row.model} · ${row.status.replaceAll('_', ' ')} · collected ${time(row.started_at)}${row.stale ? ' · OLD DATA' : ''}`;
+    let row;
+    try {
+      row = await api(`/assistant/briefings/${id}`);
+    } catch (error) {
+      status.textContent = error.message;
+      return;
+    }
+    if (select.value !== id) return;
+    status.textContent = `#${row.id} · ${row.model} · ${row.status.replaceAll('_', ' ')} · collected ${when(row.started_at)}${row.stale ? ` · ${age(secondsSince(row.started_at))} old` : ''}`;
+    status.className = row.stale ? 'hint old' : 'hint';
     report.textContent = row.report || 'Collecting sources and preparing the briefing…';
     const data = row.evidence;
-    const note = document.createElement('p');
-    note.textContent = data.coverage || '';
-    evidence.append(note);
+    line(data.coverage || '');
     for (const feed of data.feeds || []) {
-      if (feed.status !== 'ok') {
-        const warning = document.createElement('p');
-        warning.textContent = `${feed.source}: collection unavailable this run.`;
-        evidence.append(warning);
-      }
+      if (feed.status !== 'ok') line(`${feed.source}: collection unavailable this run.`);
     }
     if (data.watchlist_total > data.watchlist_limit) {
-      const warning = document.createElement('p');
-      warning.textContent = `This briefing covers the first ${data.watchlist_limit} of ${data.watchlist_total} watched symbols.`;
-      evidence.append(warning);
+      line(`This briefing covers the first ${data.watchlist_limit} of ${data.watchlist_total} watched symbols.`);
     }
     for (const quote of data.quotes || []) {
-      const line = document.createElement('p');
-      line.textContent = quote.status === 'observed'
-        ? `[${quote.id}] ${quote.ticker}: $${quote.price.toFixed(2)} · ${quote.change_percent.toFixed(2)}% versus previous close · market time ${time(quote.market_timestamp)} · retrieved ${time(quote.retrieved_at)}`
-        : `[${quote.id}] ${quote.ticker}: quote unavailable.`;
-      evidence.append(line);
+      line(quote.status === 'observed'
+        ? `[${quote.id}] ${quote.ticker}: $${quote.price.toFixed(2)} · ${quote.change_percent.toFixed(2)}% versus previous close · market time ${when(quote.market_timestamp)} · retrieved ${when(quote.retrieved_at)}`
+        : `[${quote.id}] ${quote.ticker}: quote unavailable.`);
     }
     for (const item of data.news || []) {
-      const line = document.createElement('p');
-      const link = document.createElement('a');
-      link.textContent = `[${item.id}] ${item.title}`;
-      try {
-        const url = new URL(item.url);
-        if (['https:', 'http:'].includes(url.protocol)) link.href = url.href;
-      } catch (_) { /* invalid source URLs remain text */ }
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      line.append(link, document.createTextNode(` · ${item.source} · published ${time(item.published_at)} · topic estimate: ${item.classification?.topic || 'unclassified'}`));
-      evidence.append(line);
+      const p = document.createElement('p');
+      p.innerHTML = linkOut(item.url, `[${item.id}] ${item.title}`);
+      p.append(` · ${item.source} · published ${when(item.published_at)} · topic estimate: ${item.classification?.topic || 'unclassified'}`);
+      evidence.append(p);
     }
   }
 
-  async function refresh() {
-    try {
-      const data = await api('/assistant/briefings');
-      const chosen = select.value;
-      const wasLatest = !briefings.length || chosen === String(briefings[0].id);
-      briefings = data.briefings;
-      select.replaceChildren();
-      for (const row of briefings) {
-        const option = document.createElement('option');
-        option.value = row.id;
-        option.textContent = time(row.started_at);
-        select.append(option);
-      }
-      if (!wasLatest && briefings.some(row => String(row.id) === chosen)) select.value = chosen;
-      showBriefing();
-    } catch (error) {
-      status.textContent = error.message;
+  const pages = pager(document.getElementById('briefingPager'), async before => {
+    const data = await api(`/assistant/briefings?limit=50&${query({start: 'briefingDay', end: 'briefingDay'})}${before ? '&before_id=' + before : ''}`);
+    document.getElementById('briefingSchedule').textContent = `${data.total} saved · ${data.model}`;
+    if (!before && !day.value) newestId = data.briefings[0]?.id ?? null;
+    select.replaceChildren();
+    for (const row of data.briefings) {
+      const option = document.createElement('option');
+      option.value = row.id;
+      option.textContent = `${when(row.started_at)} · #${row.id} · ${row.status.replaceAll('_', ' ')}`;
+      select.append(option);
     }
-  }
+    await showBriefing();
+    return {shown: data.briefings.length, total: data.total, next: data.next_before_id};
+  });
   select.addEventListener('change', showBriefing);
-  document.getElementById('briefingReload').addEventListener('click', refresh);
+  day.addEventListener('change', () => pages.first());
+  document.getElementById('briefingLatest').addEventListener('click', () => { day.value = ''; pages.first(); });
+  document.addEventListener('briefing-saved', () => { day.value = ''; pages.first(); });
+
+  // A new briefing replaces the view only for someone who is looking at the newest one.
+  async function poll() {
+    if (document.hidden || day.value || !pages.atStart() || select.selectedIndex > 0) return;
+    try {
+      const data = await api('/assistant/briefings?limit=1');
+      if (data.briefings[0] && data.briefings[0].id !== newestId) pages.first();
+    } catch (_) { /* the next poll tries again */ }
+  }
+
+  // The reply as markup: escaped first, then bold, italics, code, headings and bullets put back.
+  function markdown(text) {
+    return escapeHTML(text)
+      .replace(/^\s*[-*]\s+/gm, '• ')
+      .replace(/^#{1,6}\s+(.+)$/gm, '<b>$1</b>')
+      .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+      .replace(/\*([^*\s][^*\n]*?)\*/g, '<i>$1</i>')
+      .replace(/`([^`\n]+)`/g, '<code>$1</code>');
+  }
 
   const form = document.getElementById('assistantForm');
   const input = document.getElementById('assistantMessage');
@@ -86,12 +100,20 @@
   function appendMessage(label, text) {
     const row = document.createElement('p');
     const title = document.createElement('strong');
+    const body = document.createElement('span');
     title.textContent = label + '\n';
-    row.append(title, document.createTextNode(text));
+    body.textContent = text;
+    row.append(title, body);
     conversation.append(row);
     conversation.scrollTop = conversation.scrollHeight;
-    return row;
+    return body;
   }
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      form.requestSubmit();
+    }
+  });
   form.addEventListener('submit', async event => {
     event.preventDefault();
     const message = input.value.trim();
@@ -102,22 +124,34 @@
     input.value = '';
     send.disabled = true;
     const version = conversationVersion;
-    const pending = appendMessage('Quantify', 'Reading the latest saved evidence…');
+    const pending = appendMessage('Quantify', '');
+    const started = Date.now();
+    const waiting = () => {
+      const seconds = Math.round((Date.now() - started) / 1000);
+      pending.textContent = `Reading the saved evidence and asking the local model… ${seconds}s` +
+        (seconds >= 20 ? ' (answers usually take 20 to 40 seconds; the limit is 120)' : '');
+    };
+    waiting();
+    const timer = setInterval(waiting, 1000);
     try {
       const result = await api('/assistant/chat', {
         method: 'POST', body: JSON.stringify({message, user_id: Number(currentUserId), history: history.slice(-6)})
       });
       if (version !== conversationVersion) return;
-      pending.remove();
-      appendMessage('Quantify', `${result.answer}\n\nEvidence: ${time(result.evidence_as_of)} · briefing #${result.briefing_id}${result.stale ? ' · OLD DATA' : ''}\nPaper account read: ${time(result.portfolio_as_of)}`);
+      pending.innerHTML = markdown(result.answer);
+      pending.append(`\n\nEvidence: ${when(result.evidence_as_of)} · briefing #${result.briefing_id}${result.stale ? ` · ${age(secondsSince(result.evidence_as_of))} old` : ''}\nPaper account read: ${when(result.portfolio_as_of)} · ${result.model} · ${Math.round((Date.now() - started) / 1000)}s`);
       history.push({role: 'user', content: message}, {role: 'assistant', content: result.answer.slice(0, 2000)});
       if (history.length > 6) history.splice(0, history.length - 6);
     } catch (error) {
       if (version !== conversationVersion) return;
+      // The server says which it is: Ollama not running, the model not installed, or a timeout.
       pending.textContent = error.message;
+      pending.className = 'down';
       input.value = message;
     } finally {
+      clearInterval(timer);
       send.disabled = false;
+      conversation.scrollTop = conversation.scrollHeight;
     }
   });
   document.getElementById('userSelect').addEventListener('change', () => {
@@ -126,6 +160,9 @@
     conversation.replaceChildren();
     input.value = '';
   });
-  refresh();
-  setInterval(() => { if (!document.hidden) refresh(); }, 60000);
+
+  // The data explorer links to one briefing as /#briefing=123.
+  const linked = location.hash.match(/^#briefing=(\d+)$/);
+  pages.first(linked ? Number(linked[1]) + 1 : null);
+  setInterval(poll, 60000);
 })();

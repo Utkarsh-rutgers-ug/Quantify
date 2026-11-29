@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Quantify — Data Explorer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/quantify.css">
+</head>
+<body>
+
+<div class="app">
+
+  <div class="topbar">
+    <div class="brand">
+      <span class="mark">QUANTIFY<span class="dot">·</span>SIM</span>
+      <span class="sub">Data Explorer</span>
+    </div>
+    <nav class="nav">
+      <a href="/">Dashboard</a>
+      <a href="/static/explorer.html" class="here">Data explorer</a>
+      <a href="/quantitator">Quantitator</a>
+      <a href="/research/ptc">Event study</a>
+    </nav>
+  </div>
+
+  <div class="panel" style="margin-top:10px">
+    <div class="panel-head">
+      <h2>Everything Stored</h2>
+      <span class="hint" id="overviewHint">both databases</span>
+    </div>
+    <div class="table-scroll"><table id="overviewTable"></table></div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <h2>Days With Data</h2>
+      <span class="hint" id="coverageHint">rows written per UTC day; a day that is not listed has none</span>
+    </div>
+    <div class="table-scroll" style="max-height:320px;overflow-y:auto"><table id="coverageTable"></table></div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <h2>Raw Rows</h2>
+      <span class="hint">times are UTC, exactly as stored</span>
+    </div>
+    <form class="toolbar" id="filters">
+      <select id="setSelect" aria-label="Table"></select>
+      <label data-for="user">Trader <select id="fUser"></select></label>
+      <label data-for="mode">Mode <select id="fMode"><option value="">Any</option><option>live</option><option>replay</option></select></label>
+      <label data-for="ticker">Ticker <input id="fTicker" maxlength="10" style="width:80px;text-transform:uppercase"></label>
+      <label data-for="action">Action <select id="fAction"><option value="">Any</option><option>BUY</option><option>SELL</option><option>HOLD</option></select></label>
+      <label data-for="q">Words <input id="fQ" style="width:150px"></label>
+      <label data-for="source">Source <select id="fSource"><option value="">Any</option></select></label>
+      <label data-for="topic">Topic <select id="fTopic"><option value="">Any</option></select></label>
+      <label data-for="publisher">Publisher <input id="fPublisher" style="width:130px"></label>
+      <label data-for="start">From <input type="date" id="fStart"></label>
+      <label data-for="end">To <input type="date" id="fEnd"></label>
+      <button class="btn btn-small btn-primary" type="submit">Load rows</button>
+      <button class="btn btn-small" type="button" id="csvBtn">Download CSV</button>
+      <span class="hint" id="rowsNote" role="status"></span>
+    </form>
+    <div class="table-scroll"><table id="rowsTable"></table></div>
+    <div class="pager" id="rowsPager"></div>
+  </div>
+
+</div>
+
+<script src="/static/quantify.js"></script>
+<script>
+const PAGE = 100;
+let rowsWanted = PAGE;    // the CSV download asks for the largest page each route allows
+let held = {key: null, rows: []};
+
+// Routes that return everything at once are paged here, in the browser.
+async function local(key, fetchRows, at){
+  if (held.key !== key) held = {key, rows: await fetchRows()};
+  at = at || 0;
+  const rows = held.rows.slice(at, at + rowsWanted);
+  return {rows, total: held.rows.length, next: at + rows.length < held.rows.length ? at + rows.length : null};
+}
+function byOffset(path, name, most){
+  return async (filters, offset) => {
+    const data = await api(`${path}?${filters}&limit=${Math.min(rowsWanted, most)}&offset=${offset || 0}`);
+    const next = data.offset + data[name].length;
+    return {rows: data[name], total: data.total, next: next < data.total ? next : null};
+  };
+}
+function byId(path, name, most){
+  return async (filters, before) => {
+    const data = await api(`${path}?${filters}&limit=${Math.min(rowsWanted, most)}${before ? "&before_id=" + before : ""}`);
+    return {rows: data[name], total: data.total, next: data.next_before_id};
+  };
+}
+
+// Every stored price of one source in a window. The chart route thins a dense window,
+// so a thinned window is halved and asked for again until each piece comes back whole.
+async function prices(ticker, start, end, source){
+  const data = await api(`/chart/${encodeURIComponent(ticker)}?start=${start}&end=${end}`);
+  if (data.thinned) {
+    const middle = Math.floor((start + end) / 2);
+    return (await prices(ticker, start, middle, source)).concat(await prices(ticker, middle + 1, end, source));
+  }
+  return data.points.filter(p => p.source === source);
+}
+function priceSet(label, table, source, columns){
+  return {
+    label, table, columns, filters: ["ticker", "start", "end"], needs: "ticker",
+    page: (filters, at) => local(table + filters, async () => {
+      const f = new URLSearchParams(filters);
+      const info = await api(`/chart/${encodeURIComponent(f.get("ticker"))}?range=all`);
+      if (!info.last_at) return [];
+      // With no dates chosen, the newest stored week. Stored times are finer than a millisecond.
+      const end = f.get("end") ? Date.parse(f.get("end")) : Date.parse(info.last_at) + 1;
+      const start = f.get("start") ? Date.parse(f.get("start")) : f.get("end") ? Date.parse(info.first_at) : end - 7 * DAY;
+      return prices(f.get("ticker"), start, end, source);
+    }, at),
+  };
+}
+const number = key => ({key, label: key.replaceAll("_", " "), right: true});
+
+const SETS = {
+  // A sample's timestamp is its market time where the provider gave one; fetched_at is when it was collected.
+  samples: priceSet("Quote samples", "quote_samples", "sampled",
+    ["timestamp", "fetched_at", number("close"), number("open"), number("high"), number("low"), number("previous_close")]),
+  prices: priceSet("Hourly bars", "prices", "hourly bar", ["timestamp", number("close"), number("open"), number("high"), number("low")]),
+  trades: {label: "Trades", table: "trades", filters: ["user"],
+    columns: ["id", "timestamp", "ticker", "side", number("quantity"), number("price"), number("realized_pnl")],
+    page: (filters, at) => local("trades" + filters, async () => (await api(`/trades?${filters}`)).trades, at)},
+  positions: {label: "Positions", table: "positions", filters: ["user"],
+    columns: ["ticker", number("quantity"), number("avg_cost"), number("last_price"), "price_as_of", number("market_value"), number("unrealized_pl")],
+    page: (filters, at) => local("positions" + filters, async () => (await api(`/positions?${filters}`)).positions, at)},
+  users: {label: "Traders", table: "users", filters: [], columns: ["id", "name", "email", "created_at"],
+    page: (filters, at) => local("users", async () => (await api("/users")).users, at)},
+  watched: {label: "Watchlist", table: "watched_tickers", filters: [],
+    columns: ["ticker", "created_at", "last_sampled_at", number("samples"), "first_sample_at", "last_sample_at", number("bars"), "first_bar_at", "last_bar_at"],
+    page: (filters, at) => local("watched", async () => (await api("/watchlist")).watchlist, at)},
+  briefings: {label: "Briefings", table: "market_briefings", filters: ["start", "end"],
+    columns: [{key: "id", label: "id", html: r => `<a href="/#briefing=${r.id}">${r.id} · open</a>`}, "started_at", "finished_at", "status", "model"],
+    page: byId("/assistant/briefings", "briefings", 500)},
+  news: {label: "News articles", table: "news_articles", filters: ["q", "source", "topic", "ticker", "start", "end"],
+    columns: ["id", "published_at", "retrieved_at", "source", "topic",
+      {key: "title", label: "title", html: r => `<div class="wrap">${linkOut(r.url, r.title)}</div>`},
+      {key: "summary", label: "summary", html: r => `<div class="wrap">${escapeHTML(r.summary || "")}</div>`}],
+    page: byOffset("/news", "articles", 100)},
+  events: {label: "News events", table: "news_events", filters: ["ticker"],
+    columns: [{key: "id", label: "id", html: r => `<a href="/research/ptc#event=${r.id}">${r.id} · open</a>`}, "ticker", "category", "linked_at", "published_at", "received_at", "source",
+      {key: "title", label: "title", html: r => `<div class="wrap">${linkOut(r.url, r.title)}</div>`}],
+    page: byId("/events", "events", 500)},
+  decisions: {label: "Quantitator decisions", table: "decision", filters: ["mode", "ticker", "action", "start", "end"],
+    columns: ["stamp", "mode", "ticker", "action", number("order_qty"), "fill", number("fill_qty"), number("price"), number("held"), number("cash"),
+      {key: "reason", label: "reason", html: r => `<div class="wrap">${escapeHTML(r.reason || "")}</div>`},
+      {key: "headline", label: "headline", html: r => `<div class="wrap">${escapeHTML(r.headline || "—")}</div>`}],
+    page: byOffset("/quantitator/decisions", "decisions", 1000)},
+  headlines: {label: "Archive headlines", table: "headline", filters: ["q", "publisher", "start", "end"],
+    columns: ["published", "available", "clock", "publisher", {key: "title", label: "title", html: r => `<div class="wrap">${linkOut(r.url, r.title)}</div>`}],
+    page: byOffset("/quantitator/headlines", "headlines", 1000)},
+  bars: {label: "Archive hourly bars", table: "bar", filters: ["ticker", "start", "end"],
+    columns: ["ticker", "start", "end", number("open"), number("high"), number("low"), number("close"), number("volume")],
+    page: byOffset("/quantitator/bars", "bars", 1000)},
+};
+const IDS = {user: "fUser", mode: "fMode", ticker: "fTicker", action: "fAction", q: "fQ", source: "fSource",
+  topic: "fTopic", publisher: "fPublisher", start: "fStart", end: "fEnd"};
+
+const setSelect = document.getElementById("setSelect");
+const note = document.getElementById("rowsNote");
+const chosen = () => SETS[setSelect.value];
+const columns = set => set.columns.map(c => typeof c === "string" ? {key: c, label: c.replaceAll("_", " ")} : c);
+
+function filters(){
+  const set = chosen();
+  const names = Object.fromEntries(set.filters.map(name => [name === "user" ? "user_id" : name, IDS[name]]));
+  if (set.needs && !document.getElementById(IDS[set.needs]).value.trim()) throw new Error(`Enter a ${set.needs} first.`);
+  return query(names, true);
+}
+
+const rowsPager = pager(document.getElementById("rowsPager"), async cursor => {
+  const set = chosen();
+  const page = await set.page(filters(), cursor);
+  drawTable(document.getElementById("rowsTable"), columns(set), page.rows, "No stored row matches.");
+  return {shown: page.rows.length, total: page.total, next: page.next};
+});
+
+function showFilters(){
+  const set = chosen();
+  for (const label of document.querySelectorAll("#filters [data-for]")) label.hidden = !set.filters.includes(label.dataset.for);
+  document.getElementById("rowsTable").sort = null;
+  note.textContent = "";
+  if (set.needs && !document.getElementById(IDS[set.needs]).value.trim()) {
+    document.getElementById("rowsTable").innerHTML = "";
+    document.getElementById("rowsPager").hidden = true;
+    note.textContent = `Enter a ${set.needs} and load. Without dates you get its newest stored week.`;
+    return;
+  }
+  document.getElementById("rowsPager").hidden = false;
+  rowsPager.first();
+}
+setSelect.addEventListener("change", showFilters);
+document.getElementById("filters").addEventListener("submit", event => {
+  event.preventDefault();
+  held.key = null;
+  showFilters();
+});
+
+function csvCell(value){
+  const text = value == null ? "" : String(value);
+  return /[",\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
+}
+document.getElementById("csvBtn").addEventListener("click", async event => {
+  const btn = event.target, set = chosen();
+  btn.disabled = true;
+  rowsWanted = 1000;
+  try {
+    const wanted = filters();
+    const keys = columns(set).map(c => c.key).concat(set.columns.some(c => c.key === "title") ? ["url"] : []);
+    const lines = [keys.join(",")];
+    let cursor = null;
+    do {
+      const page = await set.page(wanted, cursor);
+      for (const row of page.rows) lines.push(keys.map(key => csvCell(row[key])).join(","));
+      cursor = page.next;
+      note.textContent = `Reading ${(lines.length - 1).toLocaleString()} of ${page.total.toLocaleString()} rows…`;
+    } while (cursor != null);
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([lines.join("\n") + "\n"], {type: "text/csv"}));
+    link.download = `${set.table}${wanted ? "-" + wanted.replace(/[^A-Za-z0-9=-]+/g, "_") : ""}.csv`;
+    link.click();
+    URL.revokeObjectURL(link.href);
+    note.textContent = `Saved ${(lines.length - 1).toLocaleString()} rows to ${link.download}`;
+  } catch(e){
+    note.textContent = e.message;
+  } finally {
+    rowsWanted = PAGE;
+    btn.disabled = false;
+  }
+});
+
+async function start(){
+  setSelect.innerHTML = Object.entries(SETS).map(([key, set]) => `<option value="${key}">${set.label}</option>`).join("");
+  try {
+    const [overview, coverage, users, news] = await Promise.all([api("/overview"), api("/coverage"), api("/users"), api("/news/sources")]);
+    document.getElementById("fUser").innerHTML = options(users.users, u => u.id, u => `${u.name} (#${u.id})`);
+    document.getElementById("fSource").insertAdjacentHTML("beforeend", options(news.sources, s => s.id, s => s.name));
+    document.getElementById("fTopic").insertAdjacentHTML("beforeend", options(news.topics, t => t, t => t));
+    const total = overview.tables.reduce((sum, t) => sum + t.rows, 0);
+    document.getElementById("overviewHint").textContent = `${overview.tables.length} tables · ${total.toLocaleString()} rows`;
+    drawTable(document.getElementById("overviewTable"), [
+      {key: "database", label: "Database"},
+      {key: "table", label: "Table", html: t => {
+        const key = Object.keys(SETS).find(k => SETS[k].table === t.table);
+        return key ? `<a href="#" data-set="${key}">${escapeHTML(t.table)}</a>` : escapeHTML(t.table);
+      }},
+      {key: "rows", label: "Rows", right: true, html: t => t.rows.toLocaleString()},
+      {key: "first_at", label: "First row (UTC)"},
+      {key: "last_at", label: "Last row (UTC)"},
+    ], overview.tables, "No tables.");
+    const dated = overview.tables.filter(t => coverage.days.some(day => day[t.table]));
+    drawTable(document.getElementById("coverageTable"),
+      [{key: "day", label: "Day (UTC)"}].concat(dated.map(t => ({key: t.table, label: t.table, right: true,
+        html: day => (day[t.table] || 0).toLocaleString()}))),
+      coverage.days, "Nothing is stored yet.");
+  } catch(e){
+    document.getElementById("overviewHint").textContent = e.message;
+  }
+  setSelect.value = "news";
+  showFilters();
+}
+document.getElementById("overviewTable").addEventListener("click", event => {
+  const link = event.target.closest("[data-set]");
+  if (!link) return;
+  event.preventDefault();
+  setSelect.value = link.dataset.set;
+  showFilters();
+  document.getElementById("filters").scrollIntoView({behavior: "smooth"});
+});
+start();
+</script>
+</body>
+</html>

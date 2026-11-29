@@ -7,9 +7,10 @@ Design notes for the paper-trading simulation:
 - Trade rows are an immutable ledger (what actually happened).
 - Position rows are the current holdings derived from that ledger
   (quantity + average cost), kept in sync every time a trade executes.
-- HistoricalPrice is just market data cache, unrelated to any user.
+- QuoteSample and Price are market data, unrelated to any user.
+- Every DateTime column holds naive UTC; the API appends "Z" when it sends one.
 """
-from datetime import datetime
+from datetime import datetime, timezone
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import Index
 
@@ -18,13 +19,21 @@ db = SQLAlchemy()
 STARTING_BALANCE = 100_000.00  # default virtual cash for a new account
 
 
+def utcnow():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def iso(value):
+    return value.isoformat() + "Z" if value else None
+
+
 class User(db.Model):
     __tablename__ = "users"
 
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(80), nullable=False)
     email = db.Column(db.String(120), unique=True, nullable=False)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow)
 
     account = db.relationship(
         "Account", backref="user", uselist=False, cascade="all, delete-orphan"
@@ -41,7 +50,7 @@ class Account(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, unique=True)
     cash_balance = db.Column(db.Float, nullable=False, default=STARTING_BALANCE)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow)
 
 
 class Trade(db.Model):
@@ -56,7 +65,7 @@ class Trade(db.Model):
     quantity = db.Column(db.Integer, nullable=False)
     price = db.Column(db.Float, nullable=False)
     realized_pnl = db.Column(db.Float, nullable=True)  # only set on SELL
-    timestamp = db.Column(db.DateTime, default=datetime.utcnow)
+    timestamp = db.Column(db.DateTime, default=utcnow)
 
 
 class Position(db.Model):
@@ -75,21 +84,21 @@ class Position(db.Model):
     )
 
 
-class HistoricalPrice(db.Model):
-    """Cached daily OHLCV data pulled from Alpha Vantage."""
+class Price(db.Model):
+    """Hourly regular-session bars from Yahoo, filling the days nobody sampled."""
 
-    __tablename__ = "historical_prices"
+    __tablename__ = "prices"
 
     id = db.Column(db.Integer, primary_key=True)
-    ticker = db.Column(db.String(10), nullable=False, index=True)
-    date = db.Column(db.Date, nullable=False, index=True)
+    ticker = db.Column(db.String(20), nullable=False)
+    timestamp = db.Column(db.DateTime, nullable=False)  # end of the bar, when close was the price
     open = db.Column(db.Float, nullable=False)
     high = db.Column(db.Float, nullable=False)
     low = db.Column(db.Float, nullable=False)
     close = db.Column(db.Float, nullable=False)
-    volume = db.Column(db.Integer, nullable=False)
+    volume = db.Column(db.Integer, nullable=True)
 
-    __table_args__ = (Index("ix_ticker_date", "ticker", "date", unique=True),)
+    __table_args__ = (Index("ix_prices_ticker_timestamp", "ticker", "timestamp", unique=True),)
 
 
 class WatchedTicker(db.Model):
@@ -99,7 +108,7 @@ class WatchedTicker(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     ticker = db.Column(db.String(20), nullable=False, unique=True, index=True)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
     last_sampled_at = db.Column(db.DateTime, nullable=True)
 
 
@@ -110,12 +119,13 @@ class QuoteSample(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     ticker = db.Column(db.String(20), nullable=False, index=True)
-    timestamp = db.Column(db.DateTime, default=datetime.utcnow, nullable=False, index=True)
+    timestamp = db.Column(db.DateTime, default=utcnow, nullable=False, index=True)
     price = db.Column(db.Float, nullable=False)
     open = db.Column(db.Float, nullable=True)
     high = db.Column(db.Float, nullable=True)
     low = db.Column(db.Float, nullable=True)
     previous_close = db.Column(db.Float, nullable=True)
+    market_time = db.Column(db.DateTime, nullable=True)  # provider's time of the quote; NULL on older rows
 
     __table_args__ = (
         Index("ix_quote_sample_ticker_timestamp", "ticker", "timestamp"),
@@ -138,3 +148,4 @@ class NewsArticle(db.Model):
     retrieved_at = db.Column(db.DateTime, nullable=False, index=True)
     mrk_match = db.Column(db.String(24), nullable=True, index=True)
     cramer_mention = db.Column(db.Boolean, nullable=False, default=False)
+    topic = db.Column(db.String(40), nullable=True)  # news_model label, NULL when it abstained

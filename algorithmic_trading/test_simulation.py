@@ -1,99 +1,80 @@
-"""
-test_simulation.py
-End-to-end smoke test for the paper-trading simulation, using synthetic
-price data (no network/API key required) so it can run anywhere.
-
-Run with: python test_simulation.py
-"""
+"""End-to-end check of the paper-trading simulation on synthetic prices (no network)."""
 import os
-import sys
-import numpy as np
-import pandas as pd
+os.environ["DATABASE_URL"] = "sqlite:///:memory:"
+os.environ["FINNHUB_API_KEY"] = "offline-test-token"
+
+import unittest
 from datetime import datetime, timedelta
 
-os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
-
 from app import create_app
-from models import db
+from models import db, Price, QuoteSample
 import services
-import risk_engine
 
 
-def make_synthetic_prices(days=40, start_price=100.0, seed=42):
-    rng = np.random.default_rng(seed)
-    dates = pd.date_range(end=pd.Timestamp.today(), periods=days, freq="D")
-    returns = rng.normal(loc=0.001, scale=0.015, size=days)
-    closes = start_price * np.cumprod(1 + returns)
-    highs = closes * (1 + rng.uniform(0, 0.01, size=days))
-    lows = closes * (1 - rng.uniform(0, 0.01, size=days))
-    opens = closes * (1 + rng.normal(0, 0.005, size=days))
-    volumes = rng.integers(1_000_000, 5_000_000, size=days)
-    df = pd.DataFrame(
-        {"open": opens, "high": highs, "low": lows, "close": closes, "volume": volumes},
-        index=dates,
-    )
-    return df
-
-
-def main():
-    app = create_app()
-    with app.app_context():
+class SimulationTests(unittest.TestCase):
+    def setUp(self):
+        self.app = create_app()
+        self.ctx = self.app.app_context()
+        self.ctx.push()
         db.drop_all()
         db.create_all()
 
-        # 1. Create user with default $100,000 virtual balance
-        user = services.create_user_with_account(name="Test Trader", email="trader@example.com")
-        print(f"Created user {user.id} ({user.name})")
+    def tearDown(self):
+        db.session.remove()
+        self.ctx.pop()
 
-        account = services.get_account(user.id)
-        assert account.cash_balance == services.STARTING_BALANCE
-        print(f"Starting cash balance: {account.cash_balance:.2f}")
+    def seed_days(self, ticker, days, skip=()):
+        """One noon bar per weekday, newest last, ending on Friday 2026-11-20."""
+        day, added = datetime(2026, 11, 20, 17), 0
+        while added < days:
+            if day.weekday() < 5:
+                if added not in skip:
+                    price = 150 + added % 7
+                    db.session.add(Price(ticker=ticker, timestamp=day, open=price, high=price + 1,
+                                         low=price - 1, close=price))
+                added += 1
+            day -= timedelta(days=1)
+        db.session.commit()
 
-        # 2. Seed synthetic price history (stand-in for Alpha Vantage data)
-        df = make_synthetic_prices(days=40, start_price=150.0)
-        rows = services.upsert_prices("AAPL", df)
-        print(f"Inserted {rows} synthetic AAPL price rows")
+    def test_buy_sell_and_portfolio_rollup(self):
+        user = services.create_user_with_account(name="Test Trader", email="Trader@Example.com")
+        self.assertEqual(user.email, "trader@example.com")
+        self.assertEqual(services.get_account(user.id).cash_balance, services.STARTING_BALANCE)
+        self.seed_days("AAPL", 30)
+        db.session.add_all([QuoteSample(ticker="AAPL", price=150), QuoteSample(ticker="QQQ", price=600)])
+        db.session.commit()
 
-        # 3. Run the risk engine on it
-        assessment = services.assess_ticker_risk("AAPL")
-        print("Risk assessment for AAPL:")
-        for k, v in assessment.items():
-            print(f"  {k}: {v}")
-
-        # 4. Execute a BUY using the latest cached close
-        last_price = services.latest_close("AAPL")
-        qty = 50
-        result = services.submit_trade(user_id=user.id, ticker="AAPL", side="BUY", quantity=qty)
-        print("BUY result:", result)
-        assert result["cash_balance"] < services.STARTING_BALANCE
-
-        # 5. Confirm position was created
-        positions = services.get_positions(user.id)
-        assert len(positions) == 1 and positions[0]["ticker"] == "AAPL"
-        print("Positions after BUY:", positions)
-
-        # 6. Sell half, confirm realized P&L is computed and cash increases
-        sell_result = services.submit_trade(user_id=user.id, ticker="AAPL", side="SELL", quantity=qty // 2)
-        print("SELL result:", sell_result)
-        assert sell_result["realized_pnl"] is not None
-
-        # 7. Try to overspend -- should raise
-        try:
+        bought = services.submit_trade(user_id=user.id, ticker="AAPL", side="BUY", quantity=50)
+        self.assertEqual(bought["cash_balance"], services.STARTING_BALANCE - 7500)
+        self.assertLess(bought["price_age_seconds"], 60)
+        services.submit_trade(user_id=user.id, ticker="QQQ", side="BUY", quantity=1)
+        sold = services.submit_trade(user_id=user.id, ticker="AAPL", side="SELL", quantity=25)
+        self.assertEqual(sold["realized_pnl"], 0)
+        with self.assertRaisesRegex(ValueError, "Insufficient virtual cash"):
             services.submit_trade(user_id=user.id, ticker="AAPL", side="BUY", quantity=1_000_000)
-            print("FAIL: overspend did not raise")
-            sys.exit(1)
-        except ValueError as e:
-            print(f"Correctly rejected overspend: {e}")
 
-        # 8. Portfolio summary + portfolio-level risk rollup
         summary = services.get_portfolio_summary(user.id)
-        print("Portfolio summary:", summary)
+        self.assertEqual([p["ticker"] for p in summary["positions"]], ["AAPL", "QQQ"])
+        self.assertEqual(summary["total_equity"], services.STARTING_BALANCE)
 
-        portfolio_risk = services.assess_portfolio_risk(user.id)
-        print("Portfolio risk rollup:", portfolio_risk)
+        risk = services.assess_portfolio_risk(user.id)
+        self.assertEqual([p["ticker"] for p in risk["positions"]], ["AAPL"])
+        self.assertEqual(risk["positions"][0]["observations"], 21)
+        self.assertEqual([p["ticker"] for p in risk["unassessed"]], ["QQQ"])
+        self.assertIn("0 of 21", risk["unassessed"][0]["reason"])
 
-        print("\nAll checks passed.")
+    def test_risk_refuses_days_that_are_not_consecutive(self):
+        self.seed_days("AAPL", 40, skip=range(5, 15))
+        with self.assertRaisesRegex(ValueError, "not 21 consecutive trading days"):
+            services.assess_ticker_risk("AAPL")
+
+    def test_weekend_samples_are_not_trading_days(self):
+        saturday = datetime(2026, 11, 21, 17)
+        db.session.add_all([QuoteSample(ticker="AAPL", price=150, timestamp=saturday + timedelta(minutes=i))
+                            for i in range(3)])
+        db.session.commit()
+        self.assertTrue(services.daily_bars("AAPL").empty)
 
 
 if __name__ == "__main__":
-    main()
+    unittest.main()

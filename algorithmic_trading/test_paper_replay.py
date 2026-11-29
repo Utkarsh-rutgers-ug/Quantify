@@ -33,3 +33,44 @@ class DecisionTest(unittest.TestCase):
         self.assertIsNone(relevant("A",["A busy earnings week"]))
         step(c,"live","AAPL",1000,0,None,None,.03,"Apple earnings",False,0)
         self.assertEqual(c.execute("select action,fill from decision").fetchone(),("HOLD",None))
+
+
+class ArchiveRoutesTest(unittest.TestCase):
+    """The explorer reads the Quantitator ledger through these routes; they must never write to it."""
+
+    def test_decisions_filter_and_overview(self):
+        import os, tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        os.environ["DATABASE_URL"] = "sqlite:///:memory:"
+        import paper_replay
+        from research import replay_archive
+        from app import create_app
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "quantitator.sqlite"
+            with patch.object(replay_archive, "DB", path), patch.object(paper_replay, "DB", path):
+                c = replay_archive.connection()
+                ledger(c)
+                stamp = int(datetime.fromisoformat("2026-11-19T15:00:00+00:00").timestamp())
+                for i, move in enumerate([.01, .01, 0]):
+                    step(c, "live", "AAPL", stamp + 300*i, stamp + 300*i, 100, 100, move, "Apple headline", True, stamp + 300*i)
+                c.commit(); c.close()
+                before = path.read_bytes()
+                client = create_app().test_client()
+                buys = client.get("/api/quantitator/decisions?action=buy&ticker=aapl").get_json()
+                tables = client.get("/api/overview").get_json()["tables"]
+                run = client.get("/api/quantitator/portfolio?mode=live").get_json()
+                page = client.get("/quantitator")
+            self.assertEqual(buys["total"], 2)
+            self.assertEqual({d["action"] for d in buys["decisions"]}, {"BUY"})
+            self.assertEqual(buys["decisions"][0]["stamp"], "2026-11-19T15:05:00Z")
+            self.assertIn({"database": "quantitator", "table": "decision", "rows": 3,
+                           "first_at": "2026-11-19T15:00:00Z", "last_at": "2026-11-19T15:10:00Z"}, tables)
+            self.assertEqual(page.status_code, 200)
+            self.assertEqual((run["start"], run["decisions"], len(run["curve"]), len(run["fills"])), (100000, 3, 3, 2))
+            # 49 shares bought at 100 each, then 49 more; both still valued at 100, less the costs.
+            held = run["accounts"][0]
+            self.assertEqual(held["held"], 98)
+            self.assertAlmostEqual(run["curve"][-1][1], round(held["value"], 2))
+            self.assertLess(held["gain"], 0)
+            self.assertEqual(path.read_bytes(), before)

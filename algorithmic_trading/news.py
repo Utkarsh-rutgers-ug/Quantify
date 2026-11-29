@@ -9,8 +9,10 @@ import xml.etree.ElementTree as ET
 
 import click
 import requests
+from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
-from models import db, NewsArticle
+from models import db, NewsArticle, iso
+from news_model import classify
 
 # Only these publisher feeds can be fetched; API callers cannot supply URLs.
 SOURCES = {
@@ -27,7 +29,14 @@ SOURCES = {
 }
 SOURCES.update({
     "fed-releases": {"name": "Federal Reserve", "url": "https://www.federalreserve.gov/feeds/press_all.xml", "domains": ("federalreserve.gov",)},
-    "google-business": {"name": "Google News Business", "url": "https://news.google.com/rss/search?q=business+OR+markets+when:1d&hl=en-US&gl=US&ceid=US:en", "domains": ("news.google.com",)},
+    "google-business": {"name": "Google News Business", "url": "https://news.google.com/rss/search?q=stocks+OR+earnings+OR+%22stock+market%22+when:1d&hl=en-US&gl=US&ceid=US:en", "domains": ("news.google.com",)},
+    # Company headlines for the symbols in ?s=; Yahoo links out to the publishers it carries.
+    "yahoo-finance": {"name": "Yahoo Finance", "url": "https://feeds.finance.yahoo.com/rss/2.0/headline?region=US&lang=en-US",
+                      "domains": ("yahoo.com", "fool.com", "investors.com", "barrons.com", "marketwatch.com", "zacks.com",
+                                  "benzinga.com", "reuters.com", "bloomberg.com", "wsj.com", "cnbc.com", "forbes.com",
+                                  "thestreet.com", "businessinsider.com", "investopedia.com", "seekingalpha.com",
+                                  "insidermonkey.com", "gurufocus.com", "simplywall.st", "accessnewswire.com",
+                                  "globenewswire.com", "prnewswire.com", "businesswire.com")},
 })
 MAX_BYTES = 2_000_000
 MAX_ITEMS = 500
@@ -101,6 +110,23 @@ def canonical_url(value, source):
         return None
 
 
+def symbol_pattern(ticker):
+    """Regular expression for a ticker symbol written in running text."""
+    # One- and two-letter symbols are ordinary words, so they only count as $A or (A).
+    if len(ticker) < 3:
+        return rf"\${re.escape(ticker)}\b|\({re.escape(ticker)}\)"
+    return rf"\b{re.escape(ticker)}\b"
+
+
+def name_pattern(name):
+    return rf"(?i:\b{re.escape(name)}\b)"
+
+
+def mentions(pattern):
+    """Filter for articles whose title or summary matches a regular expression."""
+    return or_(NewsArticle.title.regexp_match(pattern), NewsArticle.summary.regexp_match(pattern))
+
+
 def classify_mentions(title, summary):
     """Candidate entity mentions only; not claim attribution or sentiment."""
     text = title + " " + summary
@@ -154,22 +180,31 @@ def parse_feed(payload, source_id):
             skipped += 1
             continue
         summary = plain_text(field("summary" if is_atom else "description"), 1000)
+        publisher = source["name"]
+        if source_id == "google-business":
+            # Google appends " - Publisher" to every title and repeats both as the description.
+            publisher = plain_text(field("source"), 120) or publisher
+            title, summary = title.removesuffix(" - " + publisher), ""
         published = field("published" if is_atom else "pubDate")
         mrk, cramer = classify_mentions(title, summary)
         parsed.append(dict(
             identity=sha256((source_id + "\n" + url).encode()).hexdigest(),
-            source_id=source_id, source_name=(plain_text(field("source"), 120) or source["name"]) if source_id == "google-business" else source["name"], feed_url=source["url"],
+            source_id=source_id, source_name=publisher, feed_url=source["url"],
             url=url, title=title, summary=summary, published_at=published_time(published),
             mrk_match=mrk, cramer_mention=cramer,
         ))
     return parsed, skipped + max(0, len(entries) - MAX_ITEMS)
 
 
-def fetch_feed(source_id):
+def yahoo_url(tickers):
+    return SOURCES["yahoo-finance"]["url"] + "&s=" + ",".join(tickers)
+
+
+def fetch_feed(source_id, url=None):
     if source_id not in SOURCES:
         raise NewsError("Unknown news source")
     try:
-        with requests.get(SOURCES[source_id]["url"], timeout=(5, 20), stream=True,
+        with requests.get(url or SOURCES[source_id]["url"], timeout=(5, 20), stream=True,
                           allow_redirects=False, headers={"User-Agent": "QuantifyLocalNews/0.1", "Accept": "application/rss+xml, application/atom+xml, application/xml"}) as response:
             if response.status_code != 200:
                 raise NewsError(f"News feed returned HTTP {response.status_code}")
@@ -190,14 +225,21 @@ def ingest_source(source_id, payload=None):
     try:
         known = {identity for (identity,) in db.session.query(NewsArticle.identity).filter(
             NewsArticle.identity.in_([row["identity"] for row in rows])).all()} if rows else set()
+        # Google lists one story under several links; a publisher's title is stored once.
+        stories = set(db.session.query(NewsArticle.source_name, NewsArticle.title).filter(
+            NewsArticle.source_id == source_id,
+            NewsArticle.title.in_([row["title"] for row in rows])).all()) if rows else set()
         for row in rows:
-            if row["identity"] in known:
+            story = (row["source_name"], row["title"])
+            if row["identity"] in known or story in stories:
                 duplicates += 1
                 continue
+            stories.add(story)
             # A unique identity also protects concurrent collectors.
             try:
                 with db.session.begin_nested():
-                    db.session.add(NewsArticle(**row, retrieved_at=retrieved_at))
+                    db.session.add(NewsArticle(**row, retrieved_at=retrieved_at,
+                                               topic=classify(row["title"])["topic"]))
                     db.session.flush()
                 inserted += 1
                 known.add(row["identity"])
@@ -217,9 +259,8 @@ def serialize_article(row):
     return {
         "id": row.id, "source_id": row.source_id, "source": row.source_name,
         "feed_url": row.feed_url, "url": row.url, "title": row.title, "summary": row.summary,
-        "published_at": row.published_at.isoformat() + "Z" if row.published_at else None,
-        "retrieved_at": row.retrieved_at.isoformat() + "Z",
-        "mrk_match": row.mrk_match, "cramer_mention": row.cramer_mention,
+        "published_at": iso(row.published_at), "retrieved_at": iso(row.retrieved_at),
+        "topic": row.topic, "mrk_match": row.mrk_match, "cramer_mention": row.cramer_mention,
         "source_reliability": None, "claim_confidence": None,
         "market_relevance": None, "expected_impact": None,
     }
@@ -244,3 +285,12 @@ def register_commands(app):
                 click.echo(f"{source_id}: collection failed; no raw error details logged", err=True)
         if failures:
             raise click.ClickException("Collection failed for: " + ", ".join(failures))
+
+    @app.cli.command("news-topics")
+    def news_topics():
+        """One-off: store the classifier's topic on saved articles that have none."""
+        rows = NewsArticle.query.filter(NewsArticle.topic.is_(None)).all()
+        for row in rows:
+            row.topic = classify(row.title)["topic"]
+        db.session.commit()
+        click.echo(f"{sum(row.topic is not None for row in rows)} of {len(rows)} articles classified")

@@ -1,5 +1,5 @@
 """Small, explicit client for the Finnhub quote and symbol-search endpoints."""
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import math
 import requests
@@ -23,11 +23,6 @@ class FinnhubQuote:
     change_percent: float
     provider_timestamp: int
     fetched_at: datetime
-
-    def to_dict(self):
-        data = asdict(self)
-        data["fetched_at"] = self.fetched_at.isoformat() + "Z"
-        return data
 
 
 def _get(path: str, token: str, **params):

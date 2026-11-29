@@ -3,58 +3,87 @@ routes.py
 REST API for the paper-trading simulation.
 """
 from flask import Blueprint, request, current_app
+from sqlalchemy import inspect, text
 from sqlalchemy.exc import SQLAlchemyError
-from datetime import datetime, timezone
+from datetime import datetime
 
-from models import db, User, Trade
+from models import db, User, Trade, iso
 from finnhub_api import FinnhubError
 import services
 
 api_bp = Blueprint("api", __name__)
 
+# The column that says when each row was written, for the overview.
+TIME_COLUMNS = {
+    "users": "created_at", "accounts": "created_at", "trades": "timestamp",
+    "watched_tickers": "created_at", "quote_samples": "timestamp", "prices": "timestamp",
+    "news_articles": "retrieved_at", "market_briefings": "started_at",
+    "news_events": "linked_at", "event_prices": "timestamp",
+}
+
+
+def time_range():
+    """Optional start and end query parameters as naive UTC; ValueError if malformed."""
+    return tuple(services.parse_time(request.args[name]) if request.args.get(name) else None
+                 for name in ("start", "end"))
+
 
 @api_bp.route("/news/sources", methods=["GET"])
 def news_sources():
     from news import SOURCES
+    from news_model import LABELS
     return {"sources": [{"id": key, "name": value["name"], "feed_url": value["url"]}
-                        for key, value in SOURCES.items()]}
+                        for key, value in SOURCES.items()],
+            "topics": LABELS}
 
 
 @api_bp.route("/news", methods=["GET"])
 def news_articles():
-    from news import SOURCES, serialize_article
+    from news import SOURCES, serialize_article, mentions, symbol_pattern
     from models import NewsArticle
+    from paper_replay import ALIASES
     try:
         limit = int(request.args.get("limit", "50"))
-        before_id = int(request.args["before_id"]) if "before_id" in request.args else None
+        offset = int(request.args.get("offset", "0"))
+        start, end = time_range()
     except ValueError:
-        return {"error": "limit and before_id must be integers"}, 400
-    if not 1 <= limit <= 100 or (before_id is not None and before_id <= 0):
-        return {"error": "limit must be 1–100 and before_id must be positive"}, 400
+        return {"error": "limit and offset must be integers; start and end must be times"}, 400
+    if not 1 <= limit <= 100 or offset < 0:
+        return {"error": "limit must be 1–100 and offset must not be negative"}, 400
     query = NewsArticle.query
     source = request.args.get("source")
     if source:
         if source not in SOURCES:
             return {"error": "Unknown news source"}, 400
         query = query.filter_by(source_id=source)
-    ticker = request.args.get("ticker")
-    if ticker:
-        if ticker.upper() != "MRK":
-            return {"error": "The initial company filter supports MRK only"}, 400
-        # Include ambiguous Merck mentions, clearly labelled for human review.
-        query = query.filter(NewsArticle.mrk_match.isnot(None))
     person = request.args.get("person")
     if person:
         if person != "jim-cramer":
             return {"error": "The initial person filter supports jim-cramer only"}, 400
         query = query.filter_by(cramer_mention=True)
-    if before_id:
-        query = query.filter(NewsArticle.id < before_id)
-    rows = query.order_by(NewsArticle.id.desc()).limit(limit + 1).all()
-    page = rows[:limit]
-    return {"articles": [serialize_article(row) for row in page],
-            "next_before_id": page[-1].id if len(rows) > limit else None,
-            "order": "newest collected first", "coverage": "feed headlines and summaries only"}
+    if request.args.get("topic"):
+        query = query.filter_by(topic=request.args["topic"])
+    if request.args.get("q"):
+        for word in request.args["q"].split():
+            query = query.filter(NewsArticle.title.ilike(f"%{word}%") | NewsArticle.summary.ilike(f"%{word}%"))
+    if request.args.get("ticker"):
+        try:
+            ticker = services.clean_ticker(request.args["ticker"])
+        except ValueError as e:
+            return {"error": str(e)}, 400
+        # Headlines name the company far more often than its symbol, so a known name matches too.
+        pattern = symbol_pattern(ticker)
+        if ticker in ALIASES:
+            pattern += rf"|(?i:\b(?:{ALIASES[ticker]})\b)"
+        query = query.filter(mentions(pattern))
+    if start:
+        query = query.filter(NewsArticle.published_at >= start)
+    if end:
+        query = query.filter(NewsArticle.published_at <= end)
+    rows = query.order_by(NewsArticle.published_at.desc().nulls_last(), NewsArticle.id.desc()
+                          ).offset(offset).limit(limit).all()
+    return {"articles": [serialize_article(row) for row in rows], "total": query.count(), "offset": offset,
+            "order": "newest published first", "coverage": "feed headlines and summaries only"}
 
 
 @api_bp.route("/health", methods=["GET"])
@@ -62,12 +91,44 @@ def health():
     return {"status": "ok"}
 
 
+@api_bp.route("/overview", methods=["GET"])
+def overview():
+    """Every table in both databases: how many rows, and from when to when."""
+    from paper_replay import archive_overview
+    tables = []
+    for name in inspect(db.engine).get_table_names():
+        column = TIME_COLUMNS.get(name)
+        if column:
+            rows, first, last = db.session.execute(
+                text(f"SELECT COUNT(*), MIN({column}), MAX({column}) FROM {name}")).one()
+            first, last = (iso(datetime.fromisoformat(str(value))) if value else None for value in (first, last))
+        else:
+            rows, first, last = db.session.execute(text(f"SELECT COUNT(*) FROM {name}")).scalar(), None, None
+        tables.append({"database": "trading", "table": name, "rows": rows, "first_at": first, "last_at": last})
+    return {"tables": tables + archive_overview()}
+
+
+@api_bp.route("/coverage", methods=["GET"])
+def coverage():
+    """Rows written on each UTC day, per table, newest day first. A day nothing was collected is absent."""
+    days = {}
+    for name in inspect(db.engine).get_table_names():
+        column = TIME_COLUMNS.get(name)
+        if column:
+            counts = db.session.execute(text(
+                f"SELECT date({column}), COUNT(*) FROM {name} WHERE {column} IS NOT NULL GROUP BY 1"))
+            for day, rows in counts:
+                days.setdefault(day, {})[name] = rows
+    return {"days": [dict(days[day], day=day) for day in sorted(days, reverse=True)]}
+
+
 # --- Users / accounts -------------------------------------------------
 
 @api_bp.route("/users", methods=["GET"])
 def list_users():
     rows = User.query.order_by(User.id.asc()).all()
-    return {"users": [{"id": u.id, "name": u.name, "email": u.email} for u in rows]}
+    return {"users": [{"id": u.id, "name": u.name, "email": u.email, "created_at": iso(u.created_at)}
+                      for u in rows]}
 
 
 @api_bp.route("/users", methods=["POST"])
@@ -86,7 +147,7 @@ def create_user():
     except SQLAlchemyError:
         db.session.rollback()
         return {"error": "Could not create trader. Use a unique email and try again."}, 400
-    return {"id": user.id, "name": user.name, "email": user.email}
+    return {"id": user.id, "name": user.name, "email": user.email}, 201
 
 
 @api_bp.route("/account/<int:user_id>", methods=["GET"])
@@ -102,15 +163,26 @@ def account_summary(user_id):
 
 @api_bp.route("/quote/<ticker>", methods=["GET", "POST"])
 def quote(ticker):
-    ticker = ticker.upper()
+    """GET reads the newest stored quote. Only POST asks Finnhub and stores the answer."""
     try:
-        if request.method == "POST" or request.args.get("refresh") == "1":
-            result = services.fetch_and_store_quote(ticker)
-        else:
-            result = services.latest_quote(ticker) or services.fetch_and_store_quote(ticker)
+        ticker = services.clean_ticker(ticker)
+        if request.method == "POST":
+            return services.fetch_and_store_quote(ticker)
+    except ValueError as e:
+        return {"error": str(e)}, 400
     except FinnhubError as e:
         return {"error": str(e)}, 502
+    result = services.latest_quote(ticker)
+    if result is None:
+        return {"error": f"No stored quote for {ticker}. POST to this address to fetch one."}, 404
     return result
+
+
+@api_bp.route("/quotes", methods=["GET"])
+def quotes():
+    """Newest stored quote for each of ?tickers=AAPL,MSFT; symbols with none are left out."""
+    found = (services.latest_quote(ticker.strip().upper()) for ticker in request.args.get("tickers", "").split(",")[:50])
+    return {"quotes": [q for q in found if q]}
 
 
 @api_bp.route("/symbols", methods=["GET"])
@@ -126,40 +198,41 @@ def symbols():
 
 @api_bp.route("/chart/<ticker>", methods=["GET"])
 def chart(ticker):
-    range_name = request.args.get("range", "24h").lower()
     try:
-        return services.get_quote_chart(ticker.upper(), range_name)
+        start, end = time_range()
+        return services.get_quote_chart(ticker, request.args.get("range", "24h").lower(), start, end)
     except ValueError as e:
         return {"error": str(e)}, 400
 
-@api_bp.route("/prices/<ticker>", methods=["POST"])
-def ingest_prices(ticker):
-    output_size = request.args.get("output_size", "compact")
+
+@api_bp.route("/watchlist", methods=["GET"])
+def watchlist():
+    return {"watchlist": services.watchlist()}
+
+
+@api_bp.route("/watchlist", methods=["POST"])
+def watch():
+    data = request.get_json(silent=True)
     try:
-        inserted = services.fetch_and_store_prices(ticker.upper(), output_size=output_size)
-    except Exception:
-        db.session.rollback()
-        return {"error": "Historical price update failed. Check provider configuration and limits."}, 502
-    return {"ticker": ticker.upper(), "rows_upserted": inserted}
+        services.watch(data.get("ticker") if isinstance(data, dict) else None)
+    except ValueError as e:
+        return {"error": str(e)}, 400
+    except FinnhubError as e:
+        return {"error": str(e)}, 502
+    return {"watchlist": services.watchlist()}, 201
 
 
-@api_bp.route("/prices/<ticker>", methods=["GET"])
-def get_prices(ticker):
-    df = services.get_price_history(ticker.upper())
-    return {
-        "ticker": ticker.upper(),
-        "prices": [
-            {
-                "date": str(idx.date()),
-                "open": row["open"],
-                "high": row["high"],
-                "low": row["low"],
-                "close": row["close"],
-                "volume": int(row["volume"]),
-            }
-            for idx, row in df.iterrows()
-        ],
-    }
+@api_bp.route("/watchlist/<ticker>", methods=["DELETE"])
+def unwatch(ticker):
+    if not services.unwatch(ticker):
+        return {"error": f"{ticker.upper()} is not on the watchlist."}, 404
+    return {"watchlist": services.watchlist()}
+
+
+@api_bp.route("/prices/backfill", methods=["POST"])
+def backfill():
+    """Download the hourly bars the watchlist is missing."""
+    return {"results": services.backfill_prices()}
 
 
 # --- Trading (paper / simulated, virtual cash only) ---------------------
@@ -211,7 +284,7 @@ def list_trades():
                 "quantity": t.quantity,
                 "price": t.price,
                 "realized_pnl": t.realized_pnl,
-                "timestamp": t.timestamp.isoformat() + "Z",
+                "timestamp": iso(t.timestamp),
             }
             for t in rows
         ]
@@ -223,6 +296,10 @@ def positions():
     user_id = request.args.get("user_id", type=int)
     if not user_id:
         return {"error": "user_id is required"}, 400
+    try:
+        services.get_account(user_id)
+    except ValueError as e:
+        return {"error": str(e)}, 404
     return {"positions": services.get_positions(user_id)}
 
 
@@ -231,24 +308,21 @@ def get_performance():
     user_id = request.args.get("user_id", type=int)
     if not user_id:
         return {"error": "user_id is required"}, 400
-    start = request.args.get("start")
     try:
-        start_at = datetime.fromisoformat(start.replace("Z", "+00:00")) if start else None
-        if start_at is not None and start_at.tzinfo is not None:
-            start_at = start_at.astimezone(timezone.utc).replace(tzinfo=None)
-    except ValueError:
-        return {"error": "start must be an ISO timestamp"}, 400
+        start, end = time_range()
+    except ValueError as e:
+        return {"error": str(e)}, 400
     try:
-        curve = services.build_equity_curve(user_id, start=start_at)
+        curve = services.build_equity_curve(user_id, start=start)
     except ValueError as e:
         return {"error": str(e)}, 404
-    summary = services.performance_summary(curve)
+    if end is not None:
+        curve = curve[curve["timestamp"] <= end]
+    rows = [(stamp.to_pydatetime(), float(equity)) for stamp, equity in zip(curve["timestamp"], curve["equity"])]
     return {
-        "curve": [
-            {"timestamp": d.isoformat() + "Z", "equity": round(float(v), 2)}
-            for d, v in zip(curve["timestamp"], curve["equity"])
-        ],
-        "summary": summary,
+        "curve": [{"timestamp": iso(stamp), "equity": round(equity, 2)} for stamp, equity in services.thin(rows)],
+        "raw_points": len(rows),
+        "summary": services.performance_summary(curve),
     }
 
 
@@ -257,10 +331,13 @@ def get_performance():
 @api_bp.route("/risk/<ticker>", methods=["GET"])
 def risk_for_ticker(ticker):
     try:
-        assessment = services.assess_ticker_risk(ticker.upper())
+        ticker = services.clean_ticker(ticker)
+    except ValueError as e:
+        return {"error": str(e)}, 400
+    try:
+        return services.assess_ticker_risk(ticker)
     except ValueError as e:
         return {"error": str(e)}, 404
-    return assessment
 
 
 @api_bp.route("/risk/portfolio", methods=["GET"])
@@ -268,4 +345,7 @@ def risk_for_portfolio():
     user_id = request.args.get("user_id", type=int)
     if not user_id:
         return {"error": "user_id is required"}, 400
-    return services.assess_portfolio_risk(user_id)
+    try:
+        return services.assess_portfolio_risk(user_id)
+    except ValueError as e:
+        return {"error": str(e)}, 404

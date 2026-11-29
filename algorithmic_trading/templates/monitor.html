@@ -1,7 +1,371 @@
-{% macro money(value) %}{{ "$%s"|format("{:,.2f}".format(value)) if value is not none else "Unavailable" }}{% endmacro %}
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="60"><title>Quantitator paper decisions</title><style>body{font:16px/1.5 system-ui;max-width:920px;margin:3em auto;padding:0 1em}td,th{text-align:left;padding:4px 10px;border-bottom:1px solid #ddd}small{color:#555}</style><a href="/">Quantify dashboard</a><h1>Quantitator paper decisions</h1><p>Live checks run every five minutes while the worker is awake. This view refreshes every minute.</p>
-<h2>Latest live cycle</h2>{% if rows %}<p>{{utc(rows[0].stamp)}}</p><table><tr><th>Symbol<th>Decision<th>Order qty<th>Reason<th>Shares held<th>Live portfolio value</tr>{% for r in rows %}<tr><td>{{r.ticker}}<td>{{r.action}}<td>{{r.order_qty}}<td>{{r.reason}}<td>{{r.held}}<td>{{money(live_values[r.ticker])}}</tr>{% endfor %}</table>{% else %}Waiting for first collection.{% endif %}
-<h2>September 1 – November 21 replay</h2><p>{{coverage.n}} headlines from {{coverage.publishers}} publisher labels; {{bars[0]}} hourly price bars across {{bars[1]}} symbols. Archived search headlines enter after the publication day. Locally captured headlines enter at receipt.</p><p>Experimental rule: buy up to $5,000 of whole shares per qualifying observation, including additions to an existing position, after a matching headline and a 0.5% rise; sell roughly $5,000 or the remaining position after a 0.5% decline. Each symbol has its own $100,000 paper account. Fills use the next eligible observation and a 0.05% cost on each side. Historical decisions use hourly changes; live decisions use consecutive five-minute observations.</p>
-{% for t in totals %}<p>{{t.mode|capitalize}} · {{t.decisions}} decisions · {{t.fills}} simulated fills</p>{% endfor %}
-<h2>Simulated fills by month</h2><p>Portfolio value includes cash and shares across all symbol accounts in the same mode, using the latest available price at the end of each decision cycle. Fills in the same cycle share that valuation.</p>
-{% for month, entries in months.items() %}<details open><summary>{{month}} · {{entries|length}} fills</summary><table><tr><th>Mode<th>Cycle ending<th>Symbol<th>Fill<th>Shares<th>Symbol cash<th>Symbol value<th>Portfolio value</tr>{% for r in entries %}<tr><td>{{r.mode}}<td>{{utc(r.stamp)}}<td>{{r.ticker}}<td>{{r.fill}}<td>{{r.fill_qty}}<td>{{money(r.cash)}}<td>{{money(r.sleeve)}}<td>{{money(r.equity)}}</tr>{% endfor %}</table></details>{% endfor %}</html>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Quantify — Quantitator</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/quantify.css">
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <div class="brand">
+      <span class="mark">QUANTIFY<span class="dot">·</span>SIM</span>
+      <span class="sub">Quantitator</span>
+    </div>
+    <nav class="nav">
+      <a href="/">Dashboard</a>
+      <a href="/static/explorer.html">Data explorer</a>
+      <a href="/quantitator" class="here">Quantitator</a>
+      <a href="/research/ptc">Event study</a>
+    </nav>
+    <label class="hint">Showing <select id="ledgerSelect" aria-label="Ledger"></select></label>
+  </div>
+
+  {% if private %}<div class="panel" style="margin-top:10px"><p class="hint" style="padding:12px">{{ private }}</p></div>{% endif %}
+  <div class="panel" style="margin-top:10px">
+    <div class="panel-head">
+      <h2>Versions</h2>
+      <span class="hint" id="versionsHint">every version on the same test window</span>
+    </div>
+    <div class="grid" style="grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0">
+      <div class="time-chart" id="versionsChart" style="height:240px"></div>
+      <div>
+        <div class="table-scroll"><table id="versionsTable"></table></div>
+        <p class="hint" id="versionsNote" style="padding:0 12px;font-family:var(--sans);line-height:1.5"></p>
+      </div>
+    </div>
+  </div>
+
+  <div class="account-strip">
+    <div class="acc-cell"><div class="label">Starting Capital</div><div class="value" id="startValue">—</div></div>
+    <div class="acc-cell"><div class="label">Gain</div><div class="value" id="endValue">—</div></div>
+    <div class="acc-cell"><div class="label">SPY Gain, Same Money</div><div class="value" id="spyValue">—</div></div>
+    <div class="acc-cell"><div class="label">Fills / Decisions</div><div class="value" id="fillCount">—</div></div>
+  </div>
+
+  <div class="grid">
+    <div class="col-main">
+
+      <div class="panel primary-chart-panel">
+        <div class="panel-head">
+          <h2>Portfolio Value</h2>
+          <span class="hint">against the same money left in SPY</span>
+        </div>
+        <div class="chart-meta" id="curveHint">Loading the ledger…</div>
+        <div class="time-chart" id="curveChart" style="height:320px"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2 id="symbolTitle">Symbol</h2>
+          <span class="hint">price at each decision · dashed lines are fills</span>
+        </div>
+        <div class="chart-meta" id="symbolHint">Pick a symbol on the right.</div>
+        <div class="time-chart" id="symbolChart" style="height:260px"></div>
+      </div>
+
+      <div class="panel news-only">
+        <div class="panel-head">
+          <h2>How It Read The News</h2>
+          <span class="hint">its own sentiment and topic models · one row per headline</span>
+        </div>
+        <form class="toolbar" id="readFilters">
+          <label>Ticker <input id="rTicker" maxlength="10" style="width:80px;text-transform:uppercase"></label>
+          <label>Read as <select id="rDirection"><option value="">Any</option><option>positive</option><option>negative</option><option>neutral</option></select></label>
+          <button class="btn btn-small btn-primary" type="submit">Show</button>
+        </form>
+        <div class="table-scroll"><table id="readTable"></table></div>
+        <div class="toolbar" id="readPager"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Decision Log</h2>
+          <span class="hint">every decision, HOLD included · times are yours</span>
+        </div>
+        <form class="toolbar" id="logFilters">
+          <label>Ticker <input id="fTicker" maxlength="10" style="width:80px;text-transform:uppercase"></label>
+          <label>Action <select id="fAction"><option value="">Any</option><option>BUY</option><option>SELL</option><option>HOLD</option></select></label>
+          <label>From <input type="date" id="fStart"></label>
+          <label>To <input type="date" id="fEnd"></label>
+          <button class="btn btn-small btn-primary" type="submit">Show</button>
+        </form>
+        <div class="table-scroll"><table id="logTable"></table></div>
+        <div class="toolbar" id="logPager"></div>
+      </div>
+
+    </div>
+    <div class="col-side">
+
+      <div class="panel">
+        <div class="panel-head"><h2>Symbols</h2><span class="hint">click one to chart it</span></div>
+        <div class="table-scroll"><table id="accountTable"></table></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>Fills</h2><span class="hint" id="fillHint"></span></div>
+        <div class="table-scroll" style="max-height:360px;overflow-y:auto"><table id="fillTable"></table></div>
+      </div>
+
+      <div class="panel news-only">
+        <div class="panel-head"><h2>News Channels</h2><span class="hint">who broke it first, who called it</span></div>
+        <div class="table-scroll"><table id="channelTable"></table></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>Latest Cycle</h2><span class="hint" id="latestHint"></span></div>
+        <div class="table-scroll"><table id="latestTable"></table></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>How This Version Decides</h2></div>
+        <div class="panel-body hint" id="aboutText" style="font-family:var(--sans);font-size:12px;line-height:1.6"></div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<script src="/static/quantify.js"></script>
+<script src="/static/chart.js"></script>
+<script>
+// A ledger is one run of one version: live-v2 trades now, test-v2 is v2 on the shared test window,
+// replay is the first rule (v1). Every response checks it still belongs to the ledger on screen.
+let mode = null, picked = null, run = null, about = {};
+const COLORS = ["var(--muted)", "var(--amber)", "var(--green)", "#5BA3F5", "#C77DFF", "#FF8C42"];
+const shared = () => /^(live|test)-/.test(mode);
+
+const pill = action => `<span class="pill pill-${(action || "hold").toLowerCase()}">${escapeHTML(action || "—")}</span>`;
+const wrap = text => `<div class="wrap">${escapeHTML(text || "—")}</div>`;
+const gain = (value, start) => `<span class="${cls(value - start)}">${money(value - start)} (${pct((value / start - 1) * 100)})</span>`;
+const signed = n => n == null ? "—" : `<span class="${cls(n)}">${pct(n)}</span>`;
+
+async function loadVersions(){
+  const select = document.getElementById("ledgerSelect");
+  try {
+    const data = await api("/quantitator/versions");
+    const ledgers = [];
+    for (const v of data.versions) {
+      about[v.test.mode] = about[`live-${v.version}`] = v.about;
+      if (v.current) ledgers.push([`live-${v.version}`, `${v.version} · live (current)`]);
+      ledgers.push([v.test.mode, v.version === "v1" ? "v1 · replay, Sep 1 – Nov 21" : `${v.version} · test window`]);
+      if (v.live && !v.current) ledgers.push([`live-${v.version}`, `${v.version} · live (retired)`]);
+    }
+    select.innerHTML = ledgers.map(([value, text]) => `<option value="${value}">${escapeHTML(text)}</option>`).join("");
+    const current = data.versions.find(v => v.current);
+    if (!mode) mode = current ? `live-${current.version}` : ledgers[0][0];
+    select.value = mode;
+
+    const [from, to] = data.window.map(when);
+    document.getElementById("versionsHint").textContent = `% return, ${from} – ${to} · SPY ${pct(data.spy_return)}`;
+    drawChart(document.getElementById("versionsChart"), {
+      reset: true, yFormat: n => pct(n),
+      series: [{name: "SPY", color: COLORS[0], points: data.spy, gap: Infinity}].concat(
+        data.versions.map((v, i) => ({name: v.version, color: COLORS[i + 1], points: v.test.curve, gap: Infinity}))),
+    });
+    drawTable(document.getElementById("versionsTable"), [
+      {key: "version", label: "Version", html: v => `<a href="#" data-ledger="${v.test.mode}" title="${escapeHTML(v.about)}">${v.version}</a>${v.current ? " · current" : ""}`},
+      {key: "test", label: "Test window", right: true, html: v => signed(v.test.return)},
+      {key: "beat", label: "vs SPY", right: true, html: v => v.test.return == null ? "—" : signed(v.test.return - data.spy_return)},
+      {key: "edge", label: "Edge", right: true, html: v => signed(v.test.edge)},
+      {key: "trades", label: "Trades", right: true, html: v => v.test.trades},
+      {key: "winners", label: "Stocks up", right: true, html: v => v.test.winners == null ? "—" : `${v.test.winners} of ${v.test.stocks}`},
+      {key: "live", label: "Live so far", right: true, html: v => v.live ? signed(v.live.return) : "—"},
+    ], data.versions, "No versions yet.");
+    document.getElementById("versionsNote").textContent = "Edge: what its picks earned beyond the market exposure it carried. "
+      + data.versions.map(v => `${v.version}: ${v.about}`).join("  ·  ");
+  } catch(e){
+    document.getElementById("versionsHint").textContent = e.message;
+    if (!mode) mode = "live-v2";
+  }
+}
+
+async function load(reset){
+  const asked = mode;
+  let data;
+  try {
+    data = await api(`/quantitator/portfolio?mode=${asked}`);
+  } catch(e){
+    if (asked === mode) document.getElementById("curveHint").textContent = e.message;
+    return;
+  }
+  if (asked !== mode) return;
+  run = data;
+  const last = run.curve.filter(p => p[1] != null).at(-1);
+  const end = last ? last[1] : run.start;
+  document.getElementById("startValue").textContent = money(run.start);
+  document.getElementById("endValue").innerHTML = gain(end, run.start);
+  document.getElementById("spyValue").innerHTML = run.spy.length ? gain(run.spy.at(-1)[1], run.start) : '<span class="flat">not watched</span>';
+  document.getElementById("fillCount").textContent = `${run.fills.length.toLocaleString()} / ${run.decisions.toLocaleString()}`;
+  document.getElementById("aboutText").textContent = about[mode] || "";
+  document.getElementById("curveHint").textContent = run.curve.length
+    ? `${run.curve.length.toLocaleString()} cycles from ${when(run.curve[0][0])} to ${when(run.curve.at(-1)[0])} · drag to zoom, double-click to reset`
+    : mode.startsWith("live-") ? "No trades yet: it trades on weekdays from 9:30 to 4:00 New York time while the app runs."
+    : "Nothing in this ledger yet.";
+  drawChart(document.getElementById("curveChart"), {
+    reset,
+    series: [
+      {name: "Quantitator", color: end >= run.start ? "var(--green)" : "var(--red)", points: run.curve, gap: Infinity},
+      {name: "SPY", color: "var(--muted)", points: run.spy, gap: Infinity},
+    ],
+    yFormat: money,
+  });
+
+  const table = document.getElementById("accountTable");
+  drawTable(table, [
+    {key: "ticker", label: "Symbol", html: a => `<a href="#" data-ticker="${escapeHTML(a.ticker)}">${escapeHTML(a.ticker)}</a>`},
+    {key: "held", label: "Shares", right: true},
+    {key: "gain", label: "Gain", right: true, html: a => `<span class="${cls(a.gain)}">${money(a.gain)}</span>`},
+    {key: "fills", label: "Fills", right: true},
+  ], run.accounts, "No symbols yet.");
+  table.querySelectorAll("tbody tr").forEach(tr => tr.style.cursor = "pointer");
+
+  document.getElementById("fillHint").textContent = run.fills.length ? "newest first" : "";
+  drawTable(document.getElementById("fillTable"), [
+    {key: "stamp", label: "When", html: r => new Date(r.stamp).toLocaleString(undefined, {month: "short", day: "numeric", hour: "numeric"})},
+    {key: "ticker", label: "Symbol"},
+    {key: "fill", label: "Fill", html: r => `${pill(r.fill)} ${r.fill_qty}`},
+  ], run.fills, "No fills yet.");
+
+  document.getElementById("latestHint").textContent = run.latest.length ? when(run.latest[0].stamp) : "";
+  drawTable(document.getElementById("latestTable"), [
+    {key: "ticker", label: "Symbol"},
+    {key: "action", label: "Decision", html: r => pill(r.action)},
+    {key: "reason", label: "Why", html: r => wrap(r.reason)},
+  ], run.latest, "Waiting for the first cycle.");
+
+  if (!picked || !run.accounts.some(a => a.ticker === picked)) picked = (run.accounts.find(a => a.fills) || run.accounts[0] || {}).ticker;
+  if (picked) showSymbol(picked, reset);
+  else {
+    document.getElementById("symbolTitle").textContent = "Symbol";
+    document.getElementById("symbolHint").textContent = "No symbols in this ledger yet.";
+    drawChart(document.getElementById("symbolChart"), {reset: true, series: [], yFormat: money});
+  }
+}
+
+async function showSymbol(ticker, reset){
+  const asked = mode;
+  picked = ticker;
+  const hint = document.getElementById("symbolHint");
+  document.getElementById("symbolTitle").textContent = ticker;
+  try {
+    const data = await api(`/quantitator/decisions?mode=${asked}&ticker=${encodeURIComponent(ticker)}&limit=1000`);
+    if (asked !== mode) return;
+    const rows = data.decisions.slice().reverse();
+    const fills = rows.filter(r => r.fill);
+    const account = run.accounts.find(a => a.ticker === ticker) || {held: 0, gain: 0};
+    hint.innerHTML = `${rows.length.toLocaleString()} decisions · ${fills.length} fills · holding ${account.held} shares · gain <span class="${cls(account.gain)}">${money(account.gain)}</span>`
+      + (data.total > rows.length ? ` · showing the latest ${rows.length}` : "")
+      + (rows.some(r => r.price != null) ? "" : " · no usable price yet");
+    drawChart(document.getElementById("symbolChart"), {
+      reset,
+      series: [{name: ticker, color: "var(--amber)", points: rows.map(r => [Date.parse(r.stamp), r.price]), gap: Infinity}],
+      markers: fills.map(r => ({t: Date.parse(r.stamp), label: `${r.fill} ${r.fill_qty}`,
+        color: r.fill === "BUY" ? "var(--green)" : "var(--red)"})),
+      yFormat: money,
+    });
+  } catch(e){
+    if (asked === mode) hint.textContent = e.message;
+  }
+}
+
+// A pager whose pages are dropped if the ledger changed while they were loading.
+function ledgerPager(id, fetchPage){
+  return pager(document.getElementById(id), async offset => {
+    const asked = mode;
+    const page = await fetchPage(offset || 0, asked);
+    return asked === mode ? page : {shown: 0, total: 0, next: null};
+  });
+}
+
+const log = ledgerPager("logPager", async (offset, asked) => {
+  const filters = query({ticker: "fTicker", action: "fAction", start: "fStart", end: "fEnd"});
+  const data = await api(`/quantitator/decisions?mode=${asked}&limit=100&offset=${offset}&${filters}`);
+  if (asked !== mode) return {};
+  drawTable(document.getElementById("logTable"), [
+    {key: "stamp", label: "When", html: r => when(r.stamp)},
+    {key: "ticker", label: "Symbol"},
+    {key: "action", label: "Decision", html: r => pill(r.action)},
+    {key: "fill", label: "Filled", html: r => r.fill ? `${pill(r.fill)} ${r.fill_qty}` : "—"},
+    {key: "price", label: "Price", right: true, html: r => money(r.price)},
+    {key: "held", label: "Held", right: true},
+    {key: "cash", label: "Cash", right: true, html: r => money(r.cash)},
+    {key: "reason", label: "Why", html: r => wrap(r.reason)},
+    {key: "headline", label: "Headline", html: r => wrap(r.headline)},
+  ], data.decisions, "Nothing matches.");
+  return {shown: data.decisions.length, total: data.total, next: offset + data.decisions.length < data.total ? offset + data.decisions.length : null};
+});
+
+const reads = ledgerPager("readPager", async (offset, asked) => {
+  if (!shared()) return {shown: 0, total: 0, next: null};
+  const filters = query({ticker: "rTicker", direction: "rDirection"});
+  const data = await api(`/quantitator/judgments?mode=${asked}&limit=50&offset=${offset}&${filters}`);
+  if (asked !== mode) return {};
+  const tone = r => `<span class="${r.direction === "positive" ? "up" : r.direction === "negative" ? "down" : "flat"}">${r.direction}</span>`;
+  drawTable(document.getElementById("readTable"), [
+    {key: "published", label: "Published", html: r => when(r.published)},
+    {key: "ticker", label: "Stock"},
+    {key: "direction", label: "Read as", html: tone},
+    {key: "strength", label: "Strength", right: true},
+    {key: "lasting", label: "Effect", html: r => r.direction === "neutral" ? "—" : r.lasting ? "lasting" : "passing"},
+    {key: "outcome", label: "Next day vs SPY", right: true, html: r => r.outcome == null ? "—" : signed(r.outcome * 100)},
+    {key: "source", label: "Channel"},
+    {key: "title", label: "Headline", html: r => wrap(r.title)},
+  ], data.judgments, "No headlines read yet. It reads every five minutes while the app runs.");
+  return {shown: data.judgments.length, total: data.total, next: offset + data.judgments.length < data.total ? offset + data.judgments.length : null};
+});
+
+async function showChannels(){
+  if (!shared()) return;
+  const asked = mode;
+  try {
+    const data = await api(`/quantitator/scorecard?mode=${asked}`);
+    if (asked !== mode) return;
+    drawTable(document.getElementById("channelTable"), [
+      {key: "source", label: "Channel"},
+      {key: "headlines", label: "Read", right: true},
+      {key: "first", label: "First", right: true},
+      {key: "accuracy", label: "Right", right: true,
+        html: r => r.scored ? `${Math.round(r.accuracy * 100)}% of ${r.scored}` : "—"},
+    ], data.channels, "Scores appear a day after the first headlines.");
+  } catch(e){}
+}
+
+function show(ledger, reset){
+  mode = ledger;
+  document.getElementById("ledgerSelect").value = ledger;
+  document.querySelectorAll(".news-only").forEach(el => el.style.display = shared() ? "" : "none");
+  load(reset);
+  log.first();
+  reads.first();
+  showChannels();
+}
+
+document.getElementById("ledgerSelect").addEventListener("change", event => show(event.target.value, true));
+document.getElementById("versionsTable").addEventListener("click", event => {
+  const link = event.target.closest("[data-ledger]");
+  if (!link) return;
+  event.preventDefault();
+  show(link.dataset.ledger, true);
+});
+document.getElementById("accountTable").addEventListener("click", event => {
+  const row = event.target.closest("tbody tr");
+  const link = row && row.querySelector("[data-ticker]");
+  if (!link) return;
+  event.preventDefault();
+  showSymbol(link.dataset.ticker, true);
+  document.getElementById("fTicker").value = link.dataset.ticker;
+  log.first();
+});
+document.getElementById("logFilters").addEventListener("submit", event => { event.preventDefault(); log.first(); });
+document.getElementById("readFilters").addEventListener("submit", event => { event.preventDefault(); reads.first(); });
+
+loadVersions().then(() => show(mode, true));
+// Live cycles land every five minutes; a quiet refresh keeps the page current without losing a zoom.
+setInterval(() => { if (mode.startsWith("live-")) { load(false); showChannels(); loadVersions(); } }, 60000);
+</script>
+</body>
+</html>

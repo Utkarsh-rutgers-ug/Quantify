@@ -6,19 +6,18 @@ import unittest
 from datetime import datetime, timedelta
 from unittest.mock import patch
 from sqlalchemy import event
-import requests
 
 from app import create_app
 from models import db, QuoteSample, Position, Trade, Account
 import services
 from event_study import import_prices, EventPrice
 from news_model import predict
-from alpha_vantage_api import get_historical_data, AlphaVantageError
 
 
 class ReviewTests(unittest.TestCase):
     def setUp(self):
         self.app = create_app()
+        self.app.config["FINNHUB_API_KEY"] = ""  # trades here must never reach the provider
         self.ctx = self.app.app_context()
         self.ctx.push()
         db.drop_all()
@@ -53,11 +52,10 @@ class ReviewTests(unittest.TestCase):
                             QuoteSample(ticker="QQQ", price=110, timestamp=stamp)])
         db.session.commit()
         captured = []
-        import chart_builder
-        def build(rows, range_name, now=None):
+        def thin(rows):
             captured.extend(rows)
-            return chart_builder.build_chart(rows, range_name, now)
-        with patch.object(services, 'build_chart', side_effect=build):
+            return rows
+        with patch.object(services, 'thin', side_effect=thin):
             result = services.get_quote_chart("QQQ", "24h")
         self.assertEqual(len(captured), 1)
         self.assertEqual(result['sample_count'], 2)
@@ -110,11 +108,40 @@ class ReviewTests(unittest.TestCase):
         result=predict(model,'earnings earnings')
         self.assertEqual((result['topic'],result['alternative']),(LABELS[0],LABELS[1]))
 
-    def test_historical_errors_do_not_disclose_keys(self):
-        with patch('alpha_vantage_api.requests.get',side_effect=requests.ConnectionError('FAKE-SECRET')):
-            with self.assertRaises(AlphaVantageError) as caught:
-                get_historical_data('QQQ','FAKE-SECRET')
-        self.assertNotIn('FAKE-SECRET',str(caught.exception))
+    def test_parallel_orders_on_one_account_all_fill(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from tempfile import TemporaryDirectory
+        # A database file, as in real use: every thread gets its own connection. The
+        # in-memory database is a single connection, which threads cannot share.
+        with TemporaryDirectory() as folder, patch.dict(os.environ, DATABASE_URL=f"sqlite:///{folder}/trading.db"):
+            app = create_app()
+            with app.app_context():
+                user = services.create_user_with_account("Parallel", "parallel@example.invalid", 5000)
+                db.session.add(QuoteSample(ticker="QQQ", price=100))
+                db.session.commit()
+                order = dict(user_id=user.id, ticker="QQQ", side="BUY", quantity=1)
+            with ThreadPoolExecutor(8) as pool:
+                codes = list(pool.map(lambda _: app.test_client().post('/api/trades', json=order).status_code, range(8)))
+            self.assertEqual(codes, [200] * 8)
+            with app.app_context():
+                self.assertEqual(Account.query.one().cash_balance, 4200)
+                db.engine.dispose()
+
+    def test_api_misses_answer_in_json(self):
+        self.assertEqual(self.client.get('/api/nope').json, {"error": "No such API route."})
+        for path in ('/api/positions?user_id=999', '/api/risk/portfolio?user_id=999'):
+            self.assertEqual(self.client.get(path).status_code, 404)
+        tables = {row["table"]: row for row in self.client.get('/api/overview').json["tables"]}
+        self.assertEqual(tables["users"]["rows"], 1)
+        self.assertTrue(tables["users"]["first_at"].endswith("Z"))
+
+    def test_dashboard_uses_only_defined_css_variables(self):
+        import re
+        page=self.client.get('/').get_data(as_text=True)
+        css=self.client.get('/static/quantify.css').get_data(as_text=True)
+        self.assertIn('href="/static/quantify.css"',page)
+        used=set(re.findall(r'var\((--[\w-]+)',page+css))
+        self.assertEqual(used-set(re.findall(r'(--[\w-]+):',css)),set())
 
 
 if __name__ == '__main__':

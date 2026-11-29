@@ -91,16 +91,44 @@ class NewsTests(unittest.TestCase):
             self.assertEqual(client.get("/api/news").json["articles"], [])
             ingest_source("cnbc-top", RSS)
             first = client.get("/api/news?limit=2").json
-            second = client.get(f"/api/news?limit=2&before_id={first['next_before_id']}").json
+            second = client.get("/api/news?limit=2&offset=2").json
             self.assertEqual(len(second["articles"]), 1)
-            self.assertEqual(len(client.get("/api/news?ticker=MRK").json["articles"]), 2)
+            self.assertEqual(first["total"], 3)
+            # Newest published first; the two undated articles follow, although they were saved later.
+            self.assertEqual(first["articles"][0]["title"], "Jim Cramer discusses Merck & Co.")
+            self.assertEqual(len(client.get("/api/news?ticker=MRK").json["articles"]), 1)
+            self.assertEqual(client.get("/api/news?ticker=aapl").json["total"], 0)
+            db.session.add(NewsArticle(identity="apple", source_id="cnbc-top", source_name="CNBC", feed_url="", url="",
+                                       title="Apple unveils a new phone", retrieved_at=datetime(2026, 9, 26)))
+            db.session.commit()
+            self.assertEqual(client.get("/api/news?ticker=aapl").json["total"], 1)
+            self.assertEqual(client.get("/api/news?q=cramer+research").json["total"], 1)
+            self.assertEqual(client.get("/api/news?start=2026-09-25&end=2026-09-26").json["total"], 1)
             cramer = client.get("/api/news?ticker=MRK&person=jim-cramer").json["articles"]
             self.assertEqual(len(cramer), 1)
             self.assertIsNone(cramer[0]["expected_impact"])
             self.assertTrue(cramer[0]["published_at"].endswith("Z"))
             self.assertEqual(len(client.get("/api/news/sources").json["sources"]), len(SOURCES))
-        for query in ["limit=0", "limit=101", "limit=bad", "before_id=-1", "ticker=AAPL", "source=unknown", "person=unknown"]:
+            self.assertIn("Macro", client.get("/api/news/sources").json["topics"])
+        for query in ["limit=0", "limit=101", "limit=bad", "offset=-1", "ticker=%20", "start=bad", "source=unknown", "person=unknown"]:
             self.assertEqual(client.get("/api/news?" + query).status_code, 400)
+
+    def test_topic_is_stored_at_collection_and_filterable(self):
+        with patch("news.classify", return_value={"topic": "Earnings"}):
+            ingest_source("cnbc-top", RSS)
+        client = self.app.test_client()
+        self.assertEqual(client.get("/api/news?topic=Earnings").json["total"], 3)
+        self.assertEqual(client.get("/api/news?topic=Macro").json["total"], 0)
+        self.assertEqual(client.get("/api/news?limit=1").json["articles"][0]["topic"], "Earnings")
+
+    def test_google_titles_lose_the_publisher_and_repeat_once(self):
+        item = ('<item><title>Stocks slip - Example Wire</title><link>https://news.google.com/rss/articles/%s</link>'
+                '<description>Stocks slip Example Wire</description><source url="https://example.com">Example Wire</source></item>')
+        feed = ('<rss><channel>' + item % 'a' + item % 'b' + '</channel></rss>').encode()
+        result = ingest_source("google-business", feed)
+        self.assertEqual((result["inserted"], result["duplicates"]), (1, 1))
+        row = NewsArticle.query.one()
+        self.assertEqual((row.title, row.summary, row.source_name), ("Stocks slip", "", "Example Wire"))
 
     def test_feed_failure_does_not_stop_other_source(self):
         with patch("news.fetch_feed", side_effect=[NewsError("Unavailable"), RSS]):

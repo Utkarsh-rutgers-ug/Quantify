@@ -40,9 +40,13 @@ def sample_watched_tickers(app):
 
 def _build_scheduler(app, scheduler_class):
     """Configure a scheduler without deciding how its process stays alive."""
-    interval_seconds = 300
+    interval_seconds = max(5, int(os.getenv("QUOTE_SAMPLE_INTERVAL_SECONDS", "30")))
     app.config["QUANTITATOR_LIVE"] = True
     scheduler = scheduler_class(timezone="UTC")
+    scheduler.add_job(
+        sample_watched_tickers, "interval", seconds=interval_seconds, args=[app],
+        id="quote_sampler", replace_existing=True, max_instances=1, coalesce=True,
+    )
     from market_assistant import run_briefing
     scheduler.add_job(
         run_briefing, "interval", minutes=5, args=[app],
