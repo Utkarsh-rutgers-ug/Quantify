@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#070A0E">
+<title>Inside the Quantitator · Quantify</title>
+<meta name="description" content="How Quantify works: the system, every version of the Quantitator and what it taught, the clock audit, and the checks a new version has to pass.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<a class="back" href="./">← Quantify</a>
+<p class="tag">INSIDE THE QUANTITATOR</p>
+<h1>How the project works</h1>
+<p class="lead">The system, every version and what it taught, the clock audit, and the checks a new version has to
+pass before it trades.</p>
+
+<section>
+  <h2>The system</h2>
+  <ol class="flow">
+    <li><b>News in.</b> RSS feeds (BBC, CNBC, the Federal Reserve, Google News, Yahoo Finance) and a market-news
+    API: its market feed every minute, and company news for the whole S&amp;P 500 in rotation.</li>
+    <li><b>Times kept.</b> Each story keeps its source, its stamped time and the minute the app received it.</li>
+    <li><b>Companies matched.</b> Each headline is tied to the companies it names, by name and by ticker.</li>
+    <li><b>Its own models.</b> Naive Bayes models trained on this machine read each story's direction and strength,
+    and whether the news is lasting or passing.</li>
+    <li><b>The engine.</b> Each cycle it turns stories into orders on the $100,000 paper account, sizes each trade
+    by the risk it takes, prices it from a live trade stream, and hedges the market with a short SPY position.</li>
+    <li><b>The record.</b> Every decision and fill goes into a ledger per version, one trading live on paper and one
+    replayed on the shared test window. Old ledgers are never deleted.</li>
+    <li><b>The dashboard.</b> Every version against SPY on the same window, each stock's trades, and a local Qwen
+    chat that explains what the engine did. It never judges a headline or places a trade.</li>
+  </ol>
+</section>
+
+<section>
+  <h2>Every version, and what it taught</h2>
+  <ul class="timeline">
+    <li><span class="v">v1</span>Replays past news through the first rule: the baseline everything is measured
+    against.</li>
+    <li><span class="v">v2</span>Bought broadly and stayed fully invested.
+    <span class="lesson">It just moved with the market.</span></li>
+    <li><span class="v">v3</span>Fewer positions, rotated, with exits after quiet days.
+    <span class="lesson">Buying after the price had already jumped lost most of the money.</span></li>
+    <li><span class="v">v3.5</span>Waits for the price to confirm a story, skips news that is already priced in,
+    and adds a backup sell.</li>
+    <li><span class="v">v4</span>Sizes each trade by its expected edge, confirms against the sector fund, scores
+    each news channel, and streams live prices.</li>
+    <li><span class="v">v4.1</span>Measures win rate, gain and loss on trades it did not learn from.
+    <span class="lesson">An earlier calibration that ignored the exit rules was badly over-optimistic.</span></li>
+    <li><span class="v">v5</span>Buys the strongest news at once, with trailing exits.
+    <span class="lesson">Small changes to the exits swung the result, so the edge was modest.</span></li>
+    <li><span class="v">v6</span>Trades before the open and after the close.
+    <span class="lesson">Thin prices there made the price-based rules lose.</span></li>
+    <li><span class="v">v6.3</span>Caps how much of the account is invested.
+    <span class="lesson">The cap cut the drawdowns; the change in return was noise.</span></li>
+    <li><span class="v">v7</span>Hedges with a short SPY position.
+    <span class="lesson">The live feed has no prices outside regular hours, so its test traded hours live
+    could not.</span></li>
+    <li class="now"><span class="v">v7.1 · live on paper since December 2, 2026</span>Regular hours only, so the
+    engine and its test say what live does.</li>
+    <li><span class="v">Next · in testing</span>Rebuilt only on what survived the corrected clock. Not released
+    until it passes every check below.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>The clock audit</h2>
+  <ul class="timeline">
+    <li class="early"><span class="v">The vendor's stamp</span>On several channels, hours before the story was out.</li>
+    <li><span class="v">The publisher posts the story</span>The real moment, from the publisher's own page.</li>
+    <li><span class="v">The app receives it</span>Logged on arrival. The feed is read every minute, yet for those
+    channels the stamp was always hours earlier.</li>
+  </ul>
+  <p>A backtest that trusts the stamp trades on news that does not exist yet. That leak was one version's whole
+  apparent edge, so every result since is measured from the real moment.</p>
+</section>
+
+<section>
+  <h2>How a version gets released</h2>
+  <div class="funnel">
+    <div style="width:100%">An idea the data supports</div>
+    <div style="width:95%">Measured on the corrected clock</div>
+    <div style="width:90%">On the index as it was, leavers included</div>
+    <div style="width:85%">Over several random holding schedules</div>
+    <div style="width:80%">Beats a placebo that buys at random</div>
+    <div style="width:75%">Survives doubled costs and late fills</div>
+    <div style="width:70%">Holds in both halves of the year</div>
+    <div style="width:65%">Holds on weeks it has never seen</div>
+    <div style="width:60%">Released as a new version</div>
+  </div>
+  <p class="note">Each release gets its own ledgers. The older versions' ledgers are kept, and their tests are re-run
+  on the same window for comparison.</p>
+</section>
+
+<div class="actions">
+  <a class="button plain" href="./">← Back</a>
+  <a class="button" href="https://github.com/Utkarsh-rutgers-ug/Quantify">See the code</a>
+</div>
+<footer>Paper trading only. Numbers stay off these pages because they rest on licensed news data.</footer>
+</main>
+</body>
+</html>

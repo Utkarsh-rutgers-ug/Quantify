@@ -1,0 +1,47 @@
+:root{--bg:#070A0E;--panel:#0C1117;--line:#202A36;--text:#E7EDF5;--soft:#C9D3DF;--muted:#7F8B9C;--green:#00D68F;--amber:#F1B84B;--red:#FF5A67;
+  --mono:ui-monospace,'JetBrains Mono',SFMono-Regular,Menlo,monospace;--sans:'Inter',system-ui,-apple-system,sans-serif}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:radial-gradient(circle at 45% -20%,rgba(30,51,75,.35),transparent 45%),var(--bg);color:var(--text);font:17px/1.55 var(--sans)}
+main{max-width:680px;margin:0 auto;padding:28px 18px 36px}
+a{color:var(--green)}
+.back{display:inline-flex;align-items:center;min-height:44px;margin:-10px 0 6px;font:14px var(--mono);color:var(--muted);text-decoration:none}
+.tag{font:12px var(--mono);letter-spacing:.12em;color:var(--green);margin:0 0 10px}
+h1{font-size:clamp(30px,8vw,44px);line-height:1.1;letter-spacing:-.01em;margin:0 0 14px}
+.lead{color:var(--soft)}
+.by{font:14px var(--mono);color:var(--muted);margin-bottom:20px}
+.actions{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:26px}
+.button{flex:1 1 140px;display:flex;align-items:center;justify-content:center;min-height:48px;padding:0 16px;border-radius:6px;
+  background:var(--green);color:#03120C;font-weight:600;text-decoration:none}
+.button.plain{background:none;color:var(--text);border:1px solid var(--line)}
+section{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:18px 18px 6px;margin-bottom:14px}
+h2{font:600 13px var(--mono);text-transform:uppercase;letter-spacing:.1em;color:var(--amber);margin:0 0 12px}
+p{margin:0 0 12px}
+b{font-weight:600;color:#fff}
+ul,ol{list-style:none;padding:0;margin:0 0 6px}
+li{position:relative;padding:0 0 12px 32px}
+.checks li::before{content:"✓";position:absolute;left:5px;color:var(--green);font-weight:700}
+.flow{counter-reset:step}
+.flow li::before{counter-increment:step;content:counter(step);position:absolute;left:0;top:2px;width:22px;height:22px;border:1px solid var(--green);
+  border-radius:50%;color:var(--green);font:12px/20px var(--mono);text-align:center}
+.note{color:var(--muted);font-size:15px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.chips span{font:13px var(--mono);color:var(--soft);border:1px solid var(--line);border-radius:999px;padding:6px 10px}
+footer{color:var(--muted);font-size:14px;padding:4px 2px 0}
+
+/* timelines: versions and the three clocks */
+.timeline li{padding:0 0 16px 30px}
+.timeline li::before{content:"";position:absolute;left:6px;top:8px;width:9px;height:9px;border-radius:50%;background:var(--green)}
+.timeline li::after{content:"";position:absolute;left:10px;top:20px;bottom:2px;width:1px;background:var(--line)}
+.timeline li:last-child::after{display:none}
+.timeline .v{display:block;font:600 13px var(--mono);color:var(--green);margin-bottom:2px}
+.timeline .lesson{display:block;color:var(--muted);font-size:15px;margin-top:2px}
+.timeline .now::before{background:var(--amber);box-shadow:0 0 0 4px rgba(241,184,75,.18)}
+.timeline .now .v{color:var(--amber)}
+.timeline .early::before{background:var(--red)}
+.timeline .early .v{color:var(--red)}
+
+/* the release funnel: each step narrower than the last */
+.funnel{margin:0 0 12px}
+.funnel div{margin:0 auto 6px;padding:9px 12px;border:1px solid var(--line);border-radius:6px;background:#101720;font-size:15px;text-align:center}
+.funnel div:last-child{border-color:var(--green);color:var(--green);font-weight:600}
