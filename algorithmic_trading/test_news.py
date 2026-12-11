@@ -1,4 +1,5 @@
 """Offline feed parsing, provenance, deduplication, and API tests."""
+import json
 import os
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 os.environ["FINNHUB_API_KEY"] = "offline-test-token"
@@ -47,6 +48,18 @@ class NewsTests(unittest.TestCase):
         self.assertEqual(rows[1]["mrk_match"], "ambiguous")
         self.assertIsNone(rows[2]["mrk_match"])
         self.assertIsNone(rows[2]["published_at"])
+
+    def test_finnhub_news_keeps_its_minute_and_publisher(self):
+        payload = json.dumps([
+            {"headline": "Nvidia board reinstates Huang", "url": "https://www.cnbc.com/2026/11/23/nvidia.html",
+             "source": "CNBC", "datetime": 1795431780, "summary": "The board voted."},
+            {"headline": "Linked off the list", "url": "https://example.invalid/a", "source": "X", "datetime": 1795431780},
+            {"headline": "No time", "url": "https://www.cnbc.com/b", "source": "CNBC"}]).encode()
+        rows, skipped = parse_feed(payload, "finnhub")
+        self.assertEqual(skipped, 2)
+        self.assertEqual((rows[0]["source_name"], rows[0]["published_at"]), ("CNBC", datetime(2026, 11, 23, 11, 3)))
+        with self.assertRaises(NewsError):
+            parse_feed(b"<rss/>", "finnhub")
 
     def test_atom_and_missing_timezone(self):
         xml = b'''<feed xmlns="http://www.w3.org/2005/Atom"><entry>

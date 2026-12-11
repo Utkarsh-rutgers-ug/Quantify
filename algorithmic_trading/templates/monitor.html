@@ -30,13 +30,9 @@
       <h2>Versions</h2>
       <span class="hint" id="versionsHint">every version on the same test window</span>
     </div>
-    <div class="grid" style="grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0">
-      <div class="time-chart" id="versionsChart" style="height:240px"></div>
-      <div>
-        <div class="table-scroll"><table id="versionsTable"></table></div>
-        <p class="hint" id="versionsNote" style="padding:0 12px;font-family:var(--sans);line-height:1.5"></p>
-      </div>
-    </div>
+    <div class="time-chart" id="versionsChart" style="height:300px"></div>
+    <div class="table-scroll"><table id="versionsTable"></table></div>
+    <p class="hint" id="versionsNote" style="padding:0 12px;font-family:var(--sans);line-height:1.5"></p>
   </div>
 
   <div class="account-strip">
@@ -135,7 +131,12 @@
 // A ledger is one run of one version: live-v2 trades now, test-v2 is v2 on the shared test window,
 // replay is the first rule (v1). Every response checks it still belongs to the ledger on screen.
 let mode = null, picked = null, run = null, about = {};
-const COLORS = ["var(--muted)", "var(--amber)", "var(--green)", "#5BA3F5", "#C77DFF", "#FF8C42"];
+// SPY in grey, then one hue per version in release order, so a version keeps its colour as more are added.
+// The eight are checked to stay apart for colour-blind readers on the dark panel.
+// v7 takes the text colour, which stays further from the other nine than any hue left, and v7.1 the light
+// green that stays furthest from those eleven.
+const COLORS = ["var(--muted)", "#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#0ca30c", "#9085e9", "#e66767", "#14a7b8",
+                "var(--text)", "#5af05a"];
 const shared = () => /^(live|test)-/.test(mode);
 
 const pill = action => `<span class="pill pill-${(action || "hold").toLowerCase()}">${escapeHTML(action || "—")}</span>`;
@@ -160,7 +161,7 @@ async function loadVersions(){
     select.value = mode;
 
     const [from, to] = data.window.map(when);
-    document.getElementById("versionsHint").textContent = `% return, ${from} – ${to} · SPY ${pct(data.spy_return)}`;
+    document.getElementById("versionsHint").textContent = `% return, ${from} – ${to} · SPY ${pct(data.spy_return)} · drag to zoom, swipe sideways to scroll, double-click to reset`;
     drawChart(document.getElementById("versionsChart"), {
       reset: true, yFormat: n => pct(n),
       series: [{name: "SPY", color: COLORS[0], points: data.spy, gap: Infinity}].concat(
@@ -169,7 +170,10 @@ async function loadVersions(){
     drawTable(document.getElementById("versionsTable"), [
       {key: "version", label: "Version", html: v => `<a href="#" data-ledger="${v.test.mode}" title="${escapeHTML(v.about)}">${v.version}</a>${v.current ? " · current" : ""}`},
       {key: "test", label: "Test window", right: true, html: v => signed(v.test.return)},
-      {key: "beat", label: "vs SPY", right: true, html: v => v.test.return == null ? "—" : signed(v.test.return - data.spy_return)},
+      // Versions tested before the window grew stop earlier; each is compared with SPY over its own stretch.
+      {key: "through", label: "Through", right: true, html: v => v.test.curve.length ?
+        new Date(v.test.curve.at(-1)[0]).toLocaleDateString("en-US", {month: "short", day: "numeric", timeZone: "America/New_York"}) : "—"},
+      {key: "beat", label: "vs SPY", right: true, html: v => v.test.return == null || !v.test.spy.length ? "—" : signed(v.test.return - v.test.spy.at(-1)[1])},
       {key: "edge", label: "Edge", right: true, html: v => signed(v.test.edge)},
       {key: "trades", label: "Trades", right: true, html: v => v.test.trades},
       {key: "winners", label: "Stocks up", right: true, html: v => v.test.winners == null ? "—" : `${v.test.winners} of ${v.test.stocks}`},
@@ -216,8 +220,8 @@ async function load(reset){
 
   const table = document.getElementById("accountTable");
   drawTable(table, [
-    {key: "ticker", label: "Symbol", html: a => `<a href="#" data-ticker="${escapeHTML(a.ticker)}">${escapeHTML(a.ticker)}</a>`},
-    {key: "held", label: "Shares", right: true},
+    {key: "ticker", label: "Symbol", html: a => `<a href="#" data-ticker="${escapeHTML(a.ticker)}">${escapeHTML(a.ticker)}${a.hedge ? " hedge" : ""}</a>`},
+    {key: "held", label: "Shares", right: true, html: a => a.held < 0 ? `short ${-a.held}` : a.held},
     {key: "gain", label: "Gain", right: true, html: a => `<span class="${cls(a.gain)}">${money(a.gain)}</span>`},
     {key: "fills", label: "Fills", right: true},
   ], run.accounts, "No symbols yet.");
@@ -257,7 +261,7 @@ async function showSymbol(ticker, reset){
     const rows = data.decisions.slice().reverse();
     const fills = rows.filter(r => r.fill);
     const account = run.accounts.find(a => a.ticker === ticker) || {held: 0, gain: 0};
-    hint.innerHTML = `${rows.length.toLocaleString()} decisions · ${fills.length} fills · holding ${account.held} shares · gain <span class="${cls(account.gain)}">${money(account.gain)}</span>`
+    hint.innerHTML = `${rows.length.toLocaleString()} decisions · ${fills.length} fills · ${account.held < 0 ? `short ${-account.held}` : `holding ${account.held}`} shares · gain <span class="${cls(account.gain)}">${money(account.gain)}</span>`
       + (data.total > rows.length ? ` · showing the latest ${rows.length}` : "")
       + (rows.some(r => r.price != null) ? "" : " · no usable price yet");
     drawChart(document.getElementById("symbolChart"), {

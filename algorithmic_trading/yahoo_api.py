@@ -50,14 +50,17 @@ def hourly_bars(ticker, start, end):
     return bars
 
 
-def minute_bars(ticker, start, end, minutes=5):
-    """Regular-session bars of a few minutes between two epoch seconds, oldest first, as (end, close).
+def minute_bars(ticker, start, end, minutes=5, extended=False):
+    """Regular-session bars of a few minutes between two epoch seconds, oldest first, as (end, close); with
+    extended, also the pre-market (from 4:00) and after-hours (to 20:00) bars.
 
     Yahoo keeps five-minute bars for about sixty days. Each bar is stamped with its end.
     """
+    params = {"interval": f"{minutes}m", "period1": start, "period2": end}
+    if extended:
+        params["includePrePost"] = "true"
     try:
-        response = requests.get(URL + ticker, params={"interval": f"{minutes}m", "period1": start, "period2": end},
-                                timeout=25, headers={"User-Agent": "Mozilla/5.0"})
+        response = requests.get(URL + ticker, params=params, timeout=25, headers={"User-Agent": "Mozilla/5.0"})
         response.raise_for_status()
         result = response.json()["chart"]["result"][0]
         closes = result["indicators"]["quote"][0]["close"]
@@ -68,6 +71,7 @@ def minute_bars(ticker, start, end, minutes=5):
     bars = []
     for opened, close in zip(result.get("timestamp", []), closes):
         local = datetime.fromtimestamp(opened, NY)
-        if close and close > 0 and 570 <= local.hour * 60 + local.minute < 960 and opened + minutes * 60 <= end:
+        first, last = (240, 1200) if extended else (570, 960)
+        if close and close > 0 and first <= local.hour * 60 + local.minute < last and opened + minutes * 60 <= end:
             bars.append((opened + minutes * 60, round(close, 4)))
     return bars

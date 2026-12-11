@@ -1,8 +1,10 @@
 """Small RSS/Atom ingestion pipeline. Fetching is explicit, never on web startup."""
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from datetime import timedelta
 from hashlib import sha256
 from html.parser import HTMLParser
+import json
 import re
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode, urljoin
 import xml.etree.ElementTree as ET
@@ -38,6 +40,10 @@ SOURCES.update({
                                   "insidermonkey.com", "gurufocus.com", "simplywall.st", "accessnewswire.com",
                                   "globenewswire.com", "prnewswire.com", "businesswire.com")},
 })
+# Finnhub's market news carries the minute each story came out; it is read with the app's Finnhub key.
+SOURCES["finnhub"] = {"name": "Finnhub", "url": "https://finnhub.io/api/v1/news?category=general",
+                      "domains": SOURCES["yahoo-finance"]["domains"] + ("finnhub.io", "news.google.com", "cnn.com",
+                                                                        "apnews.com", "nytimes.com", "ft.com")}
 MAX_BYTES = 2_000_000
 MAX_ITEMS = 500
 
@@ -149,6 +155,8 @@ def parse_feed(payload, source_id):
         raise NewsError("Unknown news source")
     if len(payload) > MAX_BYTES:
         raise NewsError("News feed exceeds the size limit")
+    if source_id == "finnhub":
+        return parse_finnhub(payload)
     try:
         root = ET.fromstring(payload, parser=ET.XMLParser(target=NoDoctype()))
     except ET.ParseError:
@@ -196,6 +204,47 @@ def parse_feed(payload, source_id):
     return parsed, skipped + max(0, len(entries) - MAX_ITEMS)
 
 
+def parse_finnhub(payload):
+    try:
+        items = json.loads(payload)
+    except ValueError:
+        raise NewsError("Finnhub returned invalid JSON") from None
+    if not isinstance(items, list):
+        raise NewsError("Finnhub returned no list of news")
+    source, parsed, skipped = SOURCES["finnhub"], [], 0
+    for item in items[:MAX_ITEMS]:
+        title = plain_text(str(item.get("headline") or ""), 500)
+        link = str(item.get("url") or "")
+        url = canonical_url(link, source) if link.startswith(("http://", "https://")) else None
+        stamp = item.get("datetime")
+        if not title or not url or not isinstance(stamp, (int, float)) or stamp <= 0:
+            skipped += 1
+            continue
+        summary = plain_text(str(item.get("summary") or ""), 1000)
+        mrk, cramer = classify_mentions(title, summary)
+        parsed.append(dict(
+            identity=sha256(("finnhub\n" + url).encode()).hexdigest(),
+            source_id="finnhub", source_name=plain_text(str(item.get("source") or ""), 120) or source["name"],
+            feed_url=source["url"], url=url, title=title, summary=summary,
+            published_at=datetime.fromtimestamp(stamp, timezone.utc).replace(tzinfo=None),
+            mrk_match=mrk, cramer_mention=cramer,
+        ))
+    return parsed, skipped + max(0, len(items) - MAX_ITEMS)
+
+
+def finnhub_url(symbol=None):
+    """Finnhub's market news, or one company's news since yesterday, with the app's key."""
+    from flask import current_app
+    token = current_app.config.get("FINNHUB_API_KEY")
+    if not token:
+        raise NewsError("No Finnhub key is configured")
+    if symbol:
+        today = datetime.now(timezone.utc).date()
+        return "https://finnhub.io/api/v1/company-news?" + urlencode(
+            {"symbol": symbol, "from": str(today - timedelta(days=1)), "to": str(today), "token": token})
+    return SOURCES["finnhub"]["url"] + "&" + urlencode({"token": token})
+
+
 def yahoo_url(tickers):
     return SOURCES["yahoo-finance"]["url"] + "&s=" + ",".join(tickers)
 
@@ -204,7 +253,8 @@ def fetch_feed(source_id, url=None):
     if source_id not in SOURCES:
         raise NewsError("Unknown news source")
     try:
-        with requests.get(url or SOURCES[source_id]["url"], timeout=(5, 20), stream=True,
+        url = url or (finnhub_url() if source_id == "finnhub" else SOURCES[source_id]["url"])
+        with requests.get(url, timeout=(5, 20), stream=True,
                           allow_redirects=False, headers={"User-Agent": "QuantifyLocalNews/0.1", "Accept": "application/rss+xml, application/atom+xml, application/xml"}) as response:
             if response.status_code != 200:
                 raise NewsError(f"News feed returned HTTP {response.status_code}")

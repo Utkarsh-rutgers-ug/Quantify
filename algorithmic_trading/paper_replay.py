@@ -242,7 +242,9 @@ def news_tables(c):
 
 def shared_portfolio(mode):
     """A one-account ledger (live-vN or test-vN): its value each cycle, each stock's gain, fills and latest cycle."""
-    fee, start = engine().FEE, engine().STARTING_CASH
+    fee_at, start = engine().fee_at, engine().STARTING_CASH
+    # v6 to v7 paid more before and after hours; older ledgers always paid the flat fee, and later ones never trade then.
+    by_session = re.fullmatch(r"(live|test)-v(\d+(?:\.\d+)?)", mode) is not None and float(mode.split("-v")[1]) >= 6
     with closing(read_only()) as c:
         if not news_tables(c):
             return {"mode": mode, "start": start, "decisions": 0, "fills": [], "accounts": [], "curve": [], "latest": [], "spy": []}
@@ -250,11 +252,13 @@ def shared_portfolio(mode):
         snaps = c.execute("select stamp, value, spy from snapshot where mode=? order by stamp", (mode,)).fetchall()
     accounts = {}
     for r in rows:
-        a = accounts.setdefault(r["ticker"], {"ticker": r["ticker"], "fills": 0, "flow": 0.0, "price": None})
-        a.update(held=r["held"], price=r["price"] or a["price"])
+        a = accounts.setdefault(r["ticker"], {"ticker": r["ticker"], "fills": 0, "flow": 0.0, "price": None, "hedge": False})
+        # Only the hedge is ever held short: SPY, sold against the stocks from v7 on.
+        a.update(held=r["held"], price=r["price"] or a["price"], hedge=a["hedge"] or r["held"] < 0)
         if r["fill"]:
             a["fills"] += 1
-            # Money in from sells, out for buys, after the cost of each trade.
+            # Money in from sells, out for buys, after the cost of each trade (more before and after hours).
+            fee = fee_at(r["stamp"]) if by_session else engine().FEE
             a["flow"] += r["fill_qty"] * r["price"] * ((1 - fee) if r["fill"] == "SELL" else -(1 + fee))
     for a in accounts.values():
         a["value"] = a["held"] * (a["price"] or 0)
@@ -262,32 +266,36 @@ def shared_portfolio(mode):
     last = rows[-1]["stamp"] if rows else None
     spy = [(t, p) for t, _, p in snaps if p]
     return {"mode": mode, "start": start, "decisions": len(rows),
-            "fills": [dict(r, stamp=utc_text(r["stamp"])) for r in reversed(rows) if r["fill"]],
-            "accounts": sorted(accounts.values(), key=lambda a: (-a["held"], a["ticker"])),
+            "fills": [dict(r, stamp=utc_text(r["stamp"]), hedge=accounts[r["ticker"]]["hedge"])
+                      for r in reversed(rows) if r["fill"]],
+            "accounts": sorted(accounts.values(), key=lambda a: (not a["hedge"], -a["held"], a["ticker"])),
             "curve": [[t * 1000, v] for t, v, _ in snaps],
             "latest": [dict(r, stamp=utc_text(r["stamp"])) for r in rows if r["stamp"] == last],
             "spy": [[t * 1000, round(start * p / spy[0][1], 2)] for t, p in spy]}
 
 
-def edge(steps):
+def edge(steps, start=None):
     """What a run earned beyond its market exposure, in %: its return less what SPY paid on the share it had invested.
 
     steps: [(value, share of value invested, SPY price)] in time order. A run that sat in cash while SPY
     fell is not credited for the fall it missed, and one fully invested is not blamed for the market's.
+    start: the money it began with, where that came before its first step.
     """
     steps = [s for s in steps if s[0] and s[2] and s[1] is not None]
     if len(steps) < 2:
         return None
     market = sum(w * (spy / before - 1) for (_, w, before), (_, _, spy) in zip(steps, steps[1:]))
-    return round((steps[-1][0] / steps[0][0] - 1 - market) * 100, 2)
+    return round((steps[-1][0] / (start or steps[0][0]) - 1 - market) * 100, 2)
 
 
 def shared_edge(mode):
     with closing(read_only()) as c:
         if not news_tables(c):
             return None
+        # From the $100,000: the first snapshot comes after the first trades have paid their costs.
         return edge([(v, (v - cash) / v if v else None, spy) for cash, v, spy in
-                     c.execute("select cash, value, spy from snapshot where mode=? order by stamp", (mode,))])
+                     c.execute("select cash, value, spy from snapshot where mode=? order by stamp", (mode,))],
+                    engine().STARTING_CASH)
 
 
 @panel.get("/api/quantitator/versions")
@@ -296,15 +304,20 @@ def versions():
     q = engine()
     VERSIONS, VERSION, TEST_START, TEST_END = q.VERSIONS, q.VERSION, q.TEST_START, q.TEST_END
 
-    def percent(curve):
+    def percent(curve, start=None):
+        """Each point as a % change from `start`, the money the run began with. v1's replay began before the
+        window, so it counts from the window's first point."""
         points = [p for p in curve if p[1]]
-        return [[t, round((v / points[0][1] - 1) * 100, 3)] for t, v in points] if points else []
+        if not points:
+            return []
+        start = start or points[0][1]
+        return [[t, round((v / start - 1) * 100, 3)] for t, v in points]
 
     def summary(run):
-        curve = percent(run["curve"])
-        traded = [a for a in run["accounts"] if a["fills"]]
+        curve = percent(run["curve"], run.get("start"))
+        traded = [a for a in run["accounts"] if a["fills"] and not a.get("hedge")]  # the hedge is not a pick
         return {"mode": run["mode"], "curve": curve, "return": curve[-1][1] if curve else None,
-                "trades": len(run["fills"]), "stocks": len(traded),
+                "trades": sum(not f.get("hedge") for f in run["fills"]), "stocks": len(traded),
                 "winners": sum(a["gain"] > 0 for a in traded), "spy": percent(run["spy"])}
 
     if not DB.exists():
