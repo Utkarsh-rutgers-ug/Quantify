@@ -1,105 +1,91 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Quantify — Event Study</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quantify — Event study</title>
+<script>document.documentElement.dataset.theme = (t => ["dark", "light", "deep-blue", "beige", "park"].includes(t) ? t : matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark")((() => { try { return localStorage.getItem("quantify-theme"); } catch (_) { return null; } })());</script>
 <link rel="stylesheet" href="/static/quantify.css">
 </head>
 <body>
+<header class="chrome" data-page="event"></header>
+<script src="/static/shell.js"></script>
 
-<div class="app">
+<main class="page">
+  <div class="layout">
+    <div class="stack">
 
-  <div class="topbar">
-    <div class="brand">
-      <span class="mark">QUANTIFY<span class="dot">·</span>SIM</span>
-      <span class="sub">Event Study</span>
-    </div>
-    <nav class="nav">
-      <a href="/">Dashboard</a>
-      <a href="/static/explorer.html">Data explorer</a>
-      <a href="/quantitator">Quantitator</a>
-      <a href="/research/ptc" class="here">Event study</a>
-    </nav>
-  </div>
-
-  <div class="grid" style="margin-top:10px">
-    <div class="col-main">
-
-      <div class="panel primary-chart-panel">
+      <section class="panel" aria-labelledby="studyTitle">
         <div class="panel-head">
-          <h2 id="studyTitle">Event</h2>
-          <span class="pill pill-hold" id="studyStatus"></span>
+          <h2 class="panel-title" id="studyTitle" style="white-space:normal">Event</h2>
+          <div class="panel-tools"><span class="chip" id="studyStatus"></span></div>
         </div>
         <p class="note" id="studyFacts"></p>
-        <form class="toolbar" id="measureForm" hidden>
-          <label>Prices <input id="mSource" list="priceSources" value="samples" style="width:110px"></label>
+        <form class="panel-bar" id="measureForm" hidden>
+          <label>Prices <input id="mSource" list="priceSources" value="samples" size="9"></label>
           <datalist id="priceSources"><option value="samples">stored quote samples</option><option value="bars">stored hourly bars</option></datalist>
-          <label>Benchmark <input id="mBenchmark" value="QQQ" maxlength="10" style="width:70px;text-transform:uppercase"></label>
-          <label>Threshold <input id="mThreshold" type="number" value="0.01" min="0.001" max="1" step="0.001" style="width:80px"></label>
+          <label>Benchmark <input id="mBenchmark" class="upper" value="QQQ" maxlength="10" size="6"></label>
+          <label>Threshold <input id="mThreshold" type="number" value="0.01" min="0.001" max="1" step="0.001" style="width:84px"></label>
           <label>Clock <select id="mClock"><option value="published">published</option><option value="received">received</option></select></label>
-          <button class="btn btn-small btn-primary" type="submit">Measure</button>
+          <button class="btn btn-sm btn-primary" type="submit">Measure</button>
         </form>
-        <div class="chart-meta" id="chartNote"></div>
-        <div class="time-chart" id="studyChart" style="height:300px"></div>
-        <div class="table-scroll"><table id="returnsTable"></table></div>
-        <p class="note" id="studyNote"></p>
-      </div>
+        <div class="meta" id="chartNote"></div>
+        <div class="chart" id="studyChart" style="height:320px" aria-label="Returns around the event"></div>
+        <div class="table-wrap"><table id="returnsTable"></table></div>
+        <p class="note" id="studyNote" style="border:0;border-top:1px solid var(--line)"></p>
+      </section>
 
-      <div class="panel" id="examplePrices">
-        <div class="panel-head"><h2>Prices behind the example</h2><span class="hint">{{event.price_source}}, USD</span></div>
+      <section class="panel" id="examplePrices">
+        <div class="panel-head"><h2 class="panel-title">Prices behind the example</h2><span class="hint">{{event.price_source}}, USD</span></div>
         <p class="note">Each timestamp marks the end of its minute. Baseline closes were PTC {{'%.4f'|format(event.windows[0].PTC.base)}} and SPY {{'%.4f'|format(event.windows[0].SPY.base)}}.</p>
-        <div class="table-scroll"><table>
-          <thead><tr><th>End (UTC)</th><th class="right">PTC ($)</th><th class="right">SPY ($)</th></tr></thead>
-          <tbody>{% for w in event.windows %}<tr><td>{{w.PTC.end[11:16]}}</td><td class="right">{{'%.4f'|format(w.PTC.close)}}</td><td class="right">{{'%.4f'|format(w.SPY.close)}}</td></tr>{% endfor %}</tbody>
+        <div class="table-wrap"><table>
+          <thead><tr><th>End (UTC)</th><th class="num">PTC ($)</th><th class="num">SPY ($)</th></tr></thead>
+          <tbody>{% for w in event.windows %}<tr><td class="mono">{{w.PTC.end[11:16]}}</td><td class="num">{{'%.4f'|format(w.PTC.close)}}</td><td class="num">{{'%.4f'|format(w.SPY.close)}}</td></tr>{% endfor %}</tbody>
         </table></div>
-      </div>
+      </section>
 
     </div>
 
-    <div class="col-side">
-      <div class="panel">
-        <div class="panel-head"><h2>Events</h2><span class="hint" id="eventsHint"></span></div>
-        <div class="table-scroll"><table id="eventsTable"></table></div>
+    <aside class="side" aria-label="Events">
+      <section class="panel">
+        <div class="panel-head"><h2 class="panel-title">Events</h2><span class="hint" id="eventsHint"></span></div>
+        <div class="table-wrap"><table id="eventsTable"></table></div>
         <div class="pager" id="eventsPager"></div>
-      </div>
+      </section>
 
-      <div class="panel">
-        <div class="panel-head"><h2>Mark an article as an event</h2></div>
+      <section class="panel">
+        <div class="panel-head"><h2 class="panel-title">Mark an article as an event</h2></div>
         <p class="note">Any saved article can be measured this way, on the stored quote samples. Only the PTC example was built by hand, from minute bars.</p>
-        <div class="panel-body">
-          <form id="findForm" class="ticket-row">
-            <div class="field"><label for="findQ">Find a saved article</label><input id="findQ" placeholder="Words in the headline"></div>
-            <button class="btn btn-small" type="submit" style="align-self:flex-end">Find</button>
+        <div class="panel-body ticket">
+          <form id="findForm" class="row" style="flex-wrap:nowrap;align-items:flex-end">
+            <div class="field grow"><label for="findQ">Find a saved article</label><input id="findQ" placeholder="Words in the headline"></div>
+            <button class="btn btn-sm" type="submit">Find</button>
           </form>
-          <form id="linkForm">
-            <div class="ticket-row"><div class="field"><label for="linkArticle">Article</label><select id="linkArticle" required></select></div></div>
-            <div class="ticket-row">
-              <div class="field"><label for="linkTicker">Ticker</label><input id="linkTicker" required maxlength="10" style="text-transform:uppercase"></div>
-              <div class="field" style="flex:2"><label for="linkCategory">Category</label><input id="linkCategory" required maxlength="80" placeholder="product announcement"></div>
+          <form id="linkForm" class="ticket">
+            <div class="field"><label for="linkArticle">Article</label><select id="linkArticle" required></select></div>
+            <div class="fields">
+              <div class="field"><label for="linkTicker">Ticker</label><input id="linkTicker" class="upper" required maxlength="10"></div>
+              <div class="field"><label for="linkCategory">Category</label><input id="linkCategory" required maxlength="80" placeholder="product announcement"></div>
             </div>
-            <button class="btn btn-primary" type="submit" style="width:100%">Create event</button>
-            <div class="ticket-error" id="linkError" role="alert"></div>
+            <button class="btn btn-primary btn-block" type="submit">Create event</button>
+            <div class="alert" id="linkError" role="alert"></div>
           </form>
         </div>
-      </div>
+      </section>
 
-      <div class="panel" id="examplePanel">
-        <div class="panel-head"><h2>Ask Qwen about the PTC example</h2><span class="hint">local AI</span></div>
-        <div class="panel-body">
-          <form id="askForm">
-            <div class="ticket-row"><div class="field"><label for="askQ">Question</label><input id="askQ" required maxlength="2000" value="How did PTC compare with SPY after 15 minutes?"></div></div>
-            <button class="btn btn-small" type="submit">Ask Qwen</button>
+      <section class="panel" id="examplePanel">
+        <div class="panel-head"><h2 class="panel-title">Ask about the PTC example</h2><span class="hint">local model</span></div>
+        <div class="panel-body composer">
+          <form id="askForm" class="composer">
+            <div class="field"><label for="askQ">Question</label><input id="askQ" required maxlength="2000" value="How did PTC compare with SPY after 15 minutes?"></div>
+            <button class="btn btn-sm" type="submit">Ask</button>
           </form>
-          <div class="chat" id="askOut" aria-live="polite" style="margin-top:10px"></div>
+          <div class="chat msg" id="askOut" aria-live="polite"></div>
         </div>
-      </div>
-    </div>
+      </section>
+    </aside>
   </div>
-
-</div>
+</main>
 
 <script src="/static/quantify.js"></script>
 <script src="/static/chart.js"></script>
@@ -154,7 +140,7 @@ function showExample(){
   const line = (ticker, color) => ({name: ticker, color, points: example.chart[ticker].map(([minute, change]) => [start + minute * 6e4, change])});
   showStudy(example, example.title,
     `${linkOut(example.source_url, "PTC announcement")} · ${linkOut(example.wire, "Wire record")} · topic estimate: ${escapeHTML(example.classification.topic)}`,
-    [line("SPY", "var(--amber)"), line("PTC", "var(--green)")],
+    [Object.assign(line("SPY", "var(--text-3)"), {dash: [5, 4]}), Object.assign(line("PTC", "var(--accent)"), {fill: true})],
     "Minute closes relative to the close before the announcement. Gaps mark missing bars.", start);
 }
 
@@ -175,7 +161,7 @@ async function showEvent(event){
   try {
     const study = await api(`/events/${event.id}/response?${query({source: "mSource", benchmark: "mBenchmark", threshold: "mThreshold", clock: "mClock"})}`);
     const start = Date.parse(study.event_clock === "received" ? study.received_at : study.published_at);
-    const series = start ? [await changeLine(study.benchmark, start, "var(--amber)"), await changeLine(study.ticker, start, "var(--green)")] : [];
+    const series = start ? [Object.assign(await changeLine(study.benchmark, start, "var(--text-3)"), {dash: [5, 4]}), Object.assign(await changeLine(study.ticker, start, "var(--accent)"), {fill: true})] : [];
     if (openEvent !== event) return;
     showStudy(study, event.title, `${linkOut(event.url, event.source || "Article")} · event #${event.id} · article #${event.article_id}`, series,
       series.length ? `Stored prices from ten minutes before to an hour after: ${series[1].stored} for ${study.ticker}, ${series[0].stored} for ${study.benchmark}.` : "", start);
@@ -197,7 +183,7 @@ const eventsPager = pager(document.getElementById("eventsPager"), async before =
   document.getElementById("eventsHint").textContent = `${data.total} stored + the PTC example`;
   drawTable(document.getElementById("eventsTable"), [
     {key: "ticker", label: "Ticker"},
-    {key: "title", label: "Event", html: e => `<div class="wrap"><a href="#" data-event="${e.id}">${escapeHTML(e.title)}</a><br><span class="hint">${escapeHTML(e.category)} · ${when(e.published_at)}</span></div>`},
+    {key: "title", label: "Event", html: e => `<div class="wrap" style="min-width:0"><a href="#" data-event="${e.id}">${escapeHTML(e.title)}</a><br><span class="hint">${escapeHTML(e.category)} · ${when(e.published_at)}</span></div>`},
   ], [{id: "example", ticker: example.ticker, title: example.title, category: example.category + " · example", published_at: example.published_at}].concat(events),
   "No events.");
   return {shown: events.length, total: data.total, next: data.next_before_id};
@@ -215,7 +201,7 @@ document.getElementById("findForm").addEventListener("submit", async e => {
   const select = document.getElementById("linkArticle");
   try {
     const data = await api(`/news?limit=30&${query({q: "findQ"})}`);
-    select.innerHTML = data.articles.map(a => `<option value="${a.id}">#${a.id} · ${escapeHTML(a.title)}</option>`).join("");
+    select.innerHTML = data.articles.map(a => `<option value="${a.id}">#${a.id} · ${escapeHTML(a.source)} · ${escapeHTML(when(a.published_at))} · ${escapeHTML(a.title)}</option>`).join("");
     document.getElementById("linkError").textContent = data.articles.length ? "" : "No saved article matches.";
   } catch(error){
     document.getElementById("linkError").textContent = error.message;

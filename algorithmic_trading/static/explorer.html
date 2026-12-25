@@ -1,72 +1,62 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Quantify — Data Explorer</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quantify — Data</title>
+<script>document.documentElement.dataset.theme = (t => ["dark", "light", "deep-blue", "beige", "park"].includes(t) ? t : matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark")((() => { try { return localStorage.getItem("quantify-theme"); } catch (_) { return null; } })());</script>
 <link rel="stylesheet" href="/static/quantify.css">
 </head>
 <body>
+<header class="chrome" data-page="explorer"></header>
+<script src="/static/shell.js"></script>
 
-<div class="app">
+<main class="page stack">
 
-  <div class="topbar">
-    <div class="brand">
-      <span class="mark">QUANTIFY<span class="dot">·</span>SIM</span>
-      <span class="sub">Data Explorer</span>
-    </div>
-    <nav class="nav">
-      <a href="/">Dashboard</a>
-      <a href="/static/explorer.html" class="here">Data explorer</a>
-      <a href="/quantitator">Quantitator</a>
-      <a href="/research/ptc">Event study</a>
-    </nav>
+  <div class="split">
+    <section class="panel" aria-labelledby="overviewTitle">
+      <div class="panel-head">
+        <h2 class="panel-title" id="overviewTitle">Everything stored</h2>
+        <span class="hint" id="overviewHint">both databases</span>
+      </div>
+      <div class="table-wrap tall"><table id="overviewTable"></table></div>
+    </section>
+
+    <section class="panel" aria-labelledby="coverageTitle">
+      <div class="panel-head">
+        <h2 class="panel-title" id="coverageTitle">Days with data</h2>
+        <span class="hint" id="coverageHint">rows written per UTC day; a day not listed has none</span>
+      </div>
+      <div class="table-wrap tall"><table id="coverageTable"></table></div>
+    </section>
   </div>
 
-  <div class="panel" style="margin-top:10px">
+  <section class="panel" aria-labelledby="rowsTitle">
     <div class="panel-head">
-      <h2>Everything Stored</h2>
-      <span class="hint" id="overviewHint">both databases</span>
+      <h2 class="panel-title" id="rowsTitle">Raw rows</h2>
+      <span class="hint">times are UTC, exactly as stored · sorting a column sorts this page only</span>
     </div>
-    <div class="table-scroll"><table id="overviewTable"></table></div>
-  </div>
-
-  <div class="panel">
-    <div class="panel-head">
-      <h2>Days With Data</h2>
-      <span class="hint" id="coverageHint">rows written per UTC day; a day that is not listed has none</span>
-    </div>
-    <div class="table-scroll" style="max-height:320px;overflow-y:auto"><table id="coverageTable"></table></div>
-  </div>
-
-  <div class="panel">
-    <div class="panel-head">
-      <h2>Raw Rows</h2>
-      <span class="hint">times are UTC, exactly as stored</span>
-    </div>
-    <form class="toolbar" id="filters">
+    <form class="panel-bar" id="filters">
       <select id="setSelect" aria-label="Table"></select>
       <label data-for="user">Trader <select id="fUser"></select></label>
       <label data-for="mode">Mode <select id="fMode"><option value="">Any</option><option>live</option><option>replay</option></select></label>
-      <label data-for="ticker">Ticker <input id="fTicker" maxlength="10" style="width:80px;text-transform:uppercase"></label>
+      <label data-for="ticker">Ticker <input id="fTicker" class="upper" maxlength="10" size="7"></label>
       <label data-for="action">Action <select id="fAction"><option value="">Any</option><option>BUY</option><option>SELL</option><option>HOLD</option></select></label>
-      <label data-for="q">Words <input id="fQ" style="width:150px"></label>
+      <label data-for="q">Words <input id="fQ" size="16"></label>
       <label data-for="source">Source <select id="fSource"><option value="">Any</option></select></label>
       <label data-for="topic">Topic <select id="fTopic"><option value="">Any</option></select></label>
-      <label data-for="publisher">Publisher <input id="fPublisher" style="width:130px"></label>
+      <label data-for="publisher">Publisher <input id="fPublisher" size="14"></label>
       <label data-for="start">From <input type="date" id="fStart"></label>
       <label data-for="end">To <input type="date" id="fEnd"></label>
-      <button class="btn btn-small btn-primary" type="submit">Load rows</button>
-      <button class="btn btn-small" type="button" id="csvBtn">Download CSV</button>
+      <button class="btn btn-sm btn-primary" type="submit">Load rows</button>
+      <button class="btn btn-sm" type="button" id="csvBtn">Download CSV</button>
       <span class="hint" id="rowsNote" role="status"></span>
     </form>
-    <div class="table-scroll"><table id="rowsTable"></table></div>
+    <div class="table-wrap"><table id="rowsTable"></table></div>
     <div class="pager" id="rowsPager"></div>
-  </div>
+  </section>
 
-</div>
+</main>
 
 <script src="/static/quantify.js"></script>
 <script>
@@ -143,7 +133,7 @@ const SETS = {
   news: {label: "News articles", table: "news_articles", filters: ["q", "source", "topic", "ticker", "start", "end"],
     columns: ["id", "published_at", "retrieved_at", "source", "topic",
       {key: "title", label: "title", html: r => `<div class="wrap">${linkOut(r.url, r.title)}</div>`},
-      {key: "summary", label: "summary", html: r => `<div class="wrap">${escapeHTML(r.summary || "")}</div>`}],
+      {key: "summary", label: "summary", html: r => r.summary ? `<details><summary>Summary</summary><div class="wrap">${escapeHTML(r.summary)}</div></details>` : '<span class="faint">none</span>'}],
     page: byOffset("/news", "articles", 100)},
   events: {label: "News events", table: "news_events", filters: ["ticker"],
     columns: [{key: "id", label: "id", html: r => `<a href="/research/ptc#event=${r.id}">${r.id} · open</a>`}, "ticker", "category", "linked_at", "published_at", "received_at", "source",
@@ -151,8 +141,8 @@ const SETS = {
     page: byId("/events", "events", 500)},
   decisions: {label: "Quantitator decisions", table: "decision", filters: ["mode", "ticker", "action", "start", "end"],
     columns: ["stamp", "mode", "ticker", "action", number("order_qty"), "fill", number("fill_qty"), number("price"), number("held"), number("cash"),
-      {key: "reason", label: "reason", html: r => `<div class="wrap">${escapeHTML(r.reason || "")}</div>`},
-      {key: "headline", label: "headline", html: r => `<div class="wrap">${escapeHTML(r.headline || "—")}</div>`}],
+      {key: "reason", label: "reason", html: r => r.reason ? `<details><summary>${escapeHTML(r.reason.slice(0, 48))}${r.reason.length > 48 ? "…" : ""}</summary><div class="wrap">${escapeHTML(r.reason)}</div></details>` : "—"},
+      {key: "headline", label: "headline", html: r => r.headline ? `<details><summary>Headline</summary><div class="wrap">${escapeHTML(r.headline)}</div></details>` : '<span class="faint">none</span>'}],
     page: byOffset("/quantitator/decisions", "decisions", 1000)},
   headlines: {label: "Archive headlines", table: "headline", filters: ["q", "publisher", "start", "end"],
     columns: ["published", "available", "clock", "publisher", {key: "title", label: "title", html: r => `<div class="wrap">${linkOut(r.url, r.title)}</div>`}],
@@ -267,13 +257,14 @@ async function start(){
   setSelect.value = "news";
   showFilters();
 }
+for (const [key, set] of Object.entries(SETS)) shell.command({group: "Data", label: set.label, run: () => { setSelect.value = key; showFilters(); shell.reveal(document.getElementById("filters")); }});
 document.getElementById("overviewTable").addEventListener("click", event => {
   const link = event.target.closest("[data-set]");
   if (!link) return;
   event.preventDefault();
   setSelect.value = link.dataset.set;
   showFilters();
-  document.getElementById("filters").scrollIntoView({behavior: "smooth"});
+  shell.reveal(document.getElementById("filters"));
 });
 start();
 </script>

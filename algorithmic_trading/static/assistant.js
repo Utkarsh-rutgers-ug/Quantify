@@ -13,6 +13,12 @@
     const p = document.createElement('p');
     p.textContent = text;
     evidence.append(p);
+    return p;
+  }
+  function heading(text) {
+    const h = document.createElement('h4');
+    h.textContent = text;
+    evidence.append(h);
   }
 
   async function showBriefing() {
@@ -20,7 +26,7 @@
     evidence.replaceChildren();
     if (!id) {
       status.textContent = day.value ? 'No briefing was saved on that day.' : 'Waiting for the first five-minute collection.';
-      report.textContent = day.value ? '' : 'Start Quantify with run.py, keep worker.py running, or use “Run a collection now” in the watchlist.';
+      report.textContent = day.value ? '' : 'Start Quantify with run.py, keep worker.py running, or use “Collect now” in the Watchlist tab.';
       return;
     }
     let row;
@@ -35,19 +41,23 @@
     status.className = row.stale ? 'hint old' : 'hint';
     report.textContent = row.report || 'Collecting sources and preparing the briefing…';
     const data = row.evidence;
-    line(data.coverage || '');
+    heading('Coverage');
+    line(data.coverage || 'Not recorded.');
     for (const feed of data.feeds || []) {
-      if (feed.status !== 'ok') line(`${feed.source}: collection unavailable this run.`);
+      if (feed.status !== 'ok') line(`${feed.source}: collection unavailable this run.`).className = 'old';
     }
     if (data.watchlist_total > data.watchlist_limit) {
       line(`This briefing covers the first ${data.watchlist_limit} of ${data.watchlist_total} watched symbols.`);
     }
-    for (const quote of data.quotes || []) {
+    const quotes = data.quotes || [], news = data.news || [];
+    heading(`Quotes · ${quotes.filter(q => q.status === 'observed').length} of ${quotes.length} observed`);
+    for (const quote of quotes) {
       line(quote.status === 'observed'
         ? `[${quote.id}] ${quote.ticker}: $${quote.price.toFixed(2)} · ${quote.change_percent.toFixed(2)}% versus previous close · market time ${when(quote.market_timestamp)} · retrieved ${when(quote.retrieved_at)}`
         : `[${quote.id}] ${quote.ticker}: quote unavailable.`);
     }
-    for (const item of data.news || []) {
+    heading(`Headlines · ${news.length}`);
+    for (const item of news) {
       const p = document.createElement('p');
       p.innerHTML = linkOut(item.url, `[${item.id}] ${item.title}`);
       p.append(` · ${item.source} · published ${when(item.published_at)} · topic estimate: ${item.classification?.topic || 'unclassified'}`);
@@ -97,8 +107,9 @@
   const input = document.getElementById('assistantMessage');
   const send = document.getElementById('assistantSend');
   const conversation = document.getElementById('assistantConversation');
-  function appendMessage(label, text) {
-    const row = document.createElement('p');
+  function appendMessage(label, text, mine) {
+    const row = document.createElement('div');
+    row.className = mine ? 'msg mine' : 'msg';
     const title = document.createElement('strong');
     const body = document.createElement('span');
     title.textContent = label + '\n';
@@ -120,17 +131,14 @@
     if (!message || send.disabled) return;
     if (!currentUserId) { appendMessage('Quantify', 'Select a trader first.'); return; }
     const username = document.getElementById('userSelect').selectedOptions[0]?.textContent.replace(/ \(#\d+\)$/, '') || 'Trader';
-    appendMessage(username, message);
+    appendMessage(username, message, true);
     input.value = '';
     send.disabled = true;
     const version = conversationVersion;
-    const pending = appendMessage('Quantify', '');
+    // The conversation is a live region, so the message is written once; the seconds count on the button.
+    const pending = appendMessage('Quantify', 'Reading the saved evidence and asking the local model. Answers usually take 20 to 40 seconds; the limit is 120.');
     const started = Date.now();
-    const waiting = () => {
-      const seconds = Math.round((Date.now() - started) / 1000);
-      pending.textContent = `Reading the saved evidence and asking the local model… ${seconds}s` +
-        (seconds >= 20 ? ' (answers usually take 20 to 40 seconds; the limit is 120)' : '');
-    };
+    const waiting = () => { send.textContent = `Waiting… ${Math.round((Date.now() - started) / 1000)}s`; };
     waiting();
     const timer = setInterval(waiting, 1000);
     try {
@@ -139,7 +147,10 @@
       });
       if (version !== conversationVersion) return;
       pending.innerHTML = markdown(result.answer);
-      pending.append(`\n\nEvidence: ${when(result.evidence_as_of)} · briefing #${result.briefing_id}${result.stale ? ` · ${age(secondsSince(result.evidence_as_of))} old` : ''}\nPaper account read: ${when(result.portfolio_as_of)} · ${result.model} · ${Math.round((Date.now() - started) / 1000)}s`);
+      const note = document.createElement('div');
+      note.className = 'faint';
+      note.textContent = `Evidence ${when(result.evidence_as_of)} · briefing #${result.briefing_id}${result.stale ? ` · ${age(secondsSince(result.evidence_as_of))} old` : ''} · paper account read ${when(result.portfolio_as_of)} · ${result.model} · ${Math.round((Date.now() - started) / 1000)}s`;
+      pending.after(note);
       history.push({role: 'user', content: message}, {role: 'assistant', content: result.answer.slice(0, 2000)});
       if (history.length > 6) history.splice(0, history.length - 6);
     } catch (error) {
@@ -150,6 +161,7 @@
       input.value = message;
     } finally {
       clearInterval(timer);
+      send.textContent = 'Send';
       send.disabled = false;
       conversation.scrollTop = conversation.scrollHeight;
     }

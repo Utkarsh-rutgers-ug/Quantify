@@ -1,4 +1,4 @@
-// Shared by the dashboard, the data explorer and the event page.
+// Shared by every page: the API call, number and time formats, tables and pagers.
 
 const DAY = 864e5;
 // Seconds after which a price or a briefing is called old: three missed five-minute collections.
@@ -32,6 +32,12 @@ function escapeHTML(value){
   return String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 function cls(n){ return Number(n) > 0 ? "up" : Number(n) < 0 ? "down" : "flat"; }
+// BUY, SELL or HOLD as a chip that says it with a glyph as well as a colour.
+function sideChip(side){
+  const s = String(side || "—").toUpperCase();
+  return s === "BUY" ? `<span class="chip chip-up side-chip">▲ BUY</span>` : s === "SELL" ? `<span class="chip chip-down side-chip">▼ SELL</span>`
+    : `<span class="chip side-chip">${escapeHTML(s)}</span>`;
+}
 
 function when(iso){
   if (!iso) return "—";
@@ -84,16 +90,25 @@ function drawTable(table, columns, rows, empty){
     const x = a[sort.key], y = b[sort.key];
     return (x == null) - (y == null) || (x < y ? -1 : x > y ? 1 : 0) * (sort.down ? -1 : 1);
   });
-  table.innerHTML = `<thead><tr>${columns.map(c =>
-    `<th class="sortable${c.right ? " right" : ""}" data-key="${c.key}">${escapeHTML(c.label)}${sort && sort.key === c.key ? (sort.down ? " ↓" : " ↑") : ""}</th>`
-  ).join("")}</tr></thead><tbody>${ordered.length ? ordered.map(row => `<tr>${columns.map(c =>
-    `<td${c.right ? ' class="right"' : ""}>${c.html ? c.html(row) : row[c.key] == null ? "—" : escapeHTML(row[c.key])}</td>`
-  ).join("")}</tr>`).join("") : `<tr class="empty-row"><td colspan="${columns.length}">${escapeHTML(empty)}</td></tr>`}</tbody>`;
+  table.innerHTML = `<thead><tr>${columns.map(c => {
+    const sorted = sort && sort.key === c.key;
+    return `<th class="sortable${c.right ? " num" : ""}" data-key="${c.key}" tabindex="0"${sorted ? ` aria-sort="${sort.down ? "descending" : "ascending"}"` : ""}>` +
+      `${escapeHTML(c.label)}${sorted ? `<span class="sort">${sort.down ? "↓" : "↑"}</span>` : ""}</th>`;
+  }).join("")}</tr></thead><tbody>${ordered.length ? ordered.map(row => `<tr>${columns.map(c =>
+    `<td${c.right ? ' class="num"' : ""}>${c.html ? c.html(row) : row[c.key] == null ? "—" : escapeHTML(row[c.key])}</td>`
+  ).join("")}</tr>`).join("") : `<tr class="empty"><td colspan="${columns.length}">${escapeHTML(empty)}</td></tr>`}</tbody>`;
   table.onclick = event => {
     const th = event.target.closest("th[data-key]");
     if (!th) return;
     table.sort = {key: th.dataset.key, down: sort?.key === th.dataset.key && !sort.down};
     drawTable(table, columns, rows, empty);
+    table.querySelector(`th[data-key="${CSS.escape(th.dataset.key)}"]`)?.focus();
+  };
+  table.onkeydown = event => {
+    if ((event.key === "Enter" || event.key === " ") && event.target.matches("th[data-key]")) {
+      event.preventDefault();
+      event.target.click();
+    }
   };
 }
 
@@ -101,7 +116,7 @@ function drawTable(table, columns, rows, empty){
 // load(cursor) fetches and shows one page and returns {shown, total, next}; next is the cursor of the following page.
 function pager(el, load){
   let trail = [], cursor = null, start = 0, shown = 0, next = null;
-  el.innerHTML = '<button class="btn btn-small">← Previous</button><span class="hint"></span><button class="btn btn-small">Next →</button>';
+  el.innerHTML = '<button class="btn btn-sm" type="button">← Previous</button><span class="hint"></span><button class="btn btn-sm" type="button">Next →</button>';
   const [back, note, on] = el.children;
   async function show(){
     back.disabled = on.disabled = true;
