@@ -57,6 +57,10 @@ class SimulationTests(unittest.TestCase):
         self.assertEqual([p["ticker"] for p in summary["positions"]], ["AAPL", "QQQ"])
         self.assertEqual(summary["total_equity"], services.STARTING_BALANCE)
 
+        # The two quotes were stamped now so the trades had a fresh price. On a weekday during the session that also makes
+        # today a trading day, so they move after a close before the risk check reads the seeded days.
+        QuoteSample.query.update({QuoteSample.timestamp: datetime(2026, 11, 20, 22)})
+        db.session.commit()
         risk = services.assess_portfolio_risk(user.id)
         self.assertEqual([p["ticker"] for p in risk["positions"]], ["AAPL"])
         self.assertEqual(risk["positions"][0]["observations"], 21)

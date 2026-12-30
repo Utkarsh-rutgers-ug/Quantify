@@ -13,10 +13,10 @@ from finnhub_api import FinnhubError, FinnhubQuote
 import services
 
 
-def fake_quote(ticker, token, price=190.0, market=1795813200):
+def fake_quote(ticker, token, price=190.0, market=1795813200, fetched=None):
     return FinnhubQuote(ticker=ticker, price=price, open=188.0, high=192.0, low=187.5,
                         previous_close=189.0, change=1.0, change_percent=0.53,
-                        provider_timestamp=market, fetched_at=utcnow())
+                        provider_timestamp=market, fetched_at=fetched or utcnow())
 
 
 class QuoteHistoryTests(unittest.TestCase):
@@ -122,12 +122,14 @@ class QuoteHistoryTests(unittest.TestCase):
             self.assertEqual(self.client.post("/api/trades", json=order).status_code, 200)
 
     def test_a_sample_sits_at_its_market_time_and_a_quiet_stretch_keeps_both_ends(self):
-        with patch("services.get_quote", fake_quote):
+        # Fixed fetch times: the quiet stretch runs from the first quote to the last collection, then the price moves.
+        with patch("services.get_quote", lambda ticker, token: fake_quote(ticker, token, fetched=self.start + timedelta(days=59))):
             self.client.post("/api/watchlist", json={"ticker": "AAPL"})
         seen = self.start + timedelta(days=60)
         WatchedTicker.query.one().last_sampled_at = seen
         db.session.commit()
-        with patch("services.get_quote", lambda ticker, token: fake_quote(ticker, token, price=191.0, market=1795816800)):
+        moved = lambda ticker, token: fake_quote(ticker, token, price=191.0, market=1795816800, fetched=self.start + timedelta(days=61))
+        with patch("services.get_quote", moved):
             services.fetch_and_store_quote("AAPL")
         self.assertEqual([(s.price, s.timestamp == seen) for s in QuoteSample.query.order_by(QuoteSample.id)],
                          [(190.0, False), (190.0, True), (191.0, False)])

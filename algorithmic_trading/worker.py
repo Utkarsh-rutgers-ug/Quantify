@@ -1,5 +1,8 @@
-from app import app
-from quote_sampler import run_quote_sampler_worker
+import finnhub_budget
+
+finnhub_budget.use_app_file()  # shares the live app's Finnhub budget
+from app import app  # noqa: E402
+from quote_sampler import run_quote_sampler_worker  # noqa: E402
 
 
 def main():

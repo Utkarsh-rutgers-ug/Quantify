@@ -13,6 +13,7 @@ import click
 import requests
 from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
+import finnhub_budget
 from models import db, NewsArticle, iso
 from news_model import classify
 
@@ -254,8 +255,12 @@ def fetch_feed(source_id, url=None):
         raise NewsError("Unknown news source")
     try:
         url = url or (finnhub_url() if source_id == "finnhub" else SOURCES[source_id]["url"])
+        if source_id == "finnhub" and not finnhub_budget.take("news"):
+            raise NewsError("Finnhub's budget for this minute is used up")
         with requests.get(url, timeout=(5, 20), stream=True,
                           allow_redirects=False, headers={"User-Agent": "QuantifyLocalNews/0.1", "Accept": "application/rss+xml, application/atom+xml, application/xml"}) as response:
+            if response.status_code == 429 and source_id == "finnhub":
+                finnhub_budget.refused("news")
             if response.status_code != 200:
                 raise NewsError(f"News feed returned HTTP {response.status_code}")
             payload = bytearray()

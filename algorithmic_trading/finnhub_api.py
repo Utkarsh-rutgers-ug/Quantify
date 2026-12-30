@@ -4,11 +4,17 @@ from datetime import datetime, timezone
 import math
 import requests
 
+import finnhub_budget
+
 BASE_URL = "https://finnhub.io/api/v1"
 
 
 class FinnhubError(RuntimeError):
     pass
+
+
+class BudgetFull(FinnhubError):
+    """The minute's Finnhub budget has no room for this kind of call (finnhub_budget.py)."""
 
 
 @dataclass
@@ -28,6 +34,9 @@ class FinnhubQuote:
 def _get(path: str, token: str, **params):
     if not token:
         raise FinnhubError("FINNHUB_API_KEY is not configured. Add it to your .env file.")
+    kind = finnhub_budget.current()
+    if not finnhub_budget.take(kind):
+        raise BudgetFull("Finnhub's budget for this minute is used up. Try again shortly.")
     params["token"] = token
     try:
         response = requests.get(f"{BASE_URL}{path}", params=params, timeout=20)
@@ -37,6 +46,8 @@ def _get(path: str, token: str, **params):
         raise FinnhubError("Finnhub request timed out. Try again later.") from None
     except requests.HTTPError as exc:
         status = exc.response.status_code if exc.response is not None else None
+        if status == 429:
+            finnhub_budget.refused(kind)
         message = {
             401: "Finnhub authentication failed. Check your local API key.",
             403: "Finnhub access denied. Check your key and plan.",

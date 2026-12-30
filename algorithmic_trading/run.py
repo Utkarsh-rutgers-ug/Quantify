@@ -1,6 +1,9 @@
 import os
 
-from app import app
+import finnhub_budget
+
+finnhub_budget.use_app_file()  # the live app and research downloads share one Finnhub budget; tests leave it off
+from app import app  # noqa: E402
 from quote_sampler import start_quote_sampler
 
 try:

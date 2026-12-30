@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from models import db, NewsArticle, User, Account, Position, Trade, iso, utcnow
 from news import SOURCES, NewsError, fetch_feed, ingest_source, mentions, name_pattern, yahoo_url
 from routes import time_range
+import finnhub_budget
 import services
 
 try:
@@ -21,7 +22,7 @@ try:
 except ImportError:  # the Quantitator's trading engine is private; the rest of Quantify runs without it
     quantitator = None
 
-MODEL = os.getenv("QUANTIFY_CHAT_MODEL", "qwen3:8b")
+MODEL = os.getenv("QUANTIFY_CHAT_MODEL", "mimo-v2.6:9b-q4_K_M")
 MODEL_LOCK = Lock()
 STALE_AFTER = timedelta(minutes=15)  # three missed five-minute collections
 # Words of a chat question that are never the name of a company or a ticker.
@@ -131,7 +132,8 @@ def collect_evidence():
             feeds.append({"source": source, "status": "unavailable"})
     for index, ticker in enumerate(watched[:25], 1):
         try:
-            quote = services.fetch_and_store_quote(ticker)
+            with finnhub_budget.calls_as("news"):
+                quote = services.fetch_and_store_quote(ticker)
             quotes.append({"id": f"Q{index}", "ticker": ticker, "status": "observed",
                 "price": quote["price"], "change_percent": quote["change_percent"],
                 "market_timestamp": quote["market_time"], "retrieved_at": iso(collected)})

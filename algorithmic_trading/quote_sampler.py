@@ -8,9 +8,10 @@ _next_ticker_index = 0
 
 
 def sample_watched_tickers(app):
+    import finnhub_budget
     import services
     from models import db
-    from finnhub_api import FinnhubError
+    from finnhub_api import BudgetFull, FinnhubError
 
     global _next_ticker_index
     with app.app_context():
@@ -21,15 +22,21 @@ def sample_watched_tickers(app):
         # Bound each cycle and rotate fairly through larger watchlists.
         max_per_cycle = max(1, int(os.getenv("QUOTE_SAMPLE_MAX_PER_CYCLE", "25")))
         count = min(len(tickers), max_per_cycle)
+        start = _next_ticker_index
         selected = [
-            tickers[(_next_ticker_index + offset) % len(tickers)]
+            tickers[(start + offset) % len(tickers)]
             for offset in range(count)
         ]
-        _next_ticker_index = (_next_ticker_index + count) % len(tickers)
+        _next_ticker_index = (start + count) % len(tickers)
 
-        for ticker in selected:
+        for offset, ticker in enumerate(selected):
             try:
-                services.fetch_and_store_quote(ticker)
+                with finnhub_budget.calls_as("background"):
+                    services.fetch_and_store_quote(ticker)
+            except BudgetFull:
+                # Trading and news need the rest of this minute; the next cycle starts from this symbol.
+                _next_ticker_index = (start + offset) % len(tickers)
+                break
             except FinnhubError as exc:
                 db.session.rollback()
                 app.logger.warning("Could not sample %s: %s", ticker, exc)

@@ -298,6 +298,31 @@ def shared_edge(mode):
                     engine().STARTING_CASH)
 
 
+def edge_split(mode, run):
+    """A hedged ledger's edge in two parts, the picks' and the SPY short's: each one's gain less what SPY paid on
+    the share of the account it held. The short only offsets the market, so its part stays near zero. None for a
+    ledger that was never short. run is shared_portfolio(mode)."""
+    if not any(a["hedge"] for a in run["accounts"]):
+        return None
+    with closing(read_only()) as c:
+        snaps = c.execute("select stamp, value, spy from snapshot where mode=? order by stamp", (mode,)).fetchall()
+        rows = c.execute("select stamp, ticker, held, price from decision where mode=? order by stamp", (mode,)).fetchall()
+    held, price, k, shares = {}, {}, 0, []
+    for stamp, value, spy in snaps:
+        while k < len(rows) and rows[k]["stamp"] <= stamp:
+            r = rows[k]
+            held[r["ticker"]], price[r["ticker"]] = r["held"], r["price"] or price.get(r["ticker"])
+            k += 1
+        worth = [n * price[t] for t, n in held.items() if n and price.get(t)]
+        if value and spy:
+            shares.append((sum(w for w in worth if w > 0) / value, sum(w for w in worth if w < 0) / value, spy))
+    market = lambda side: sum(a[side] * (b[2] / a[2] - 1) for a, b in zip(shares, shares[1:]))
+    start = engine().STARTING_CASH
+    picks = sum(a["gain"] for a in run["accounts"] if not a["hedge"]) / start - market(0)
+    hedge = sum(a["gain"] for a in run["accounts"] if a["hedge"]) / start - market(1)
+    return {"picks": round(picks * 100, 2), "hedge": round(hedge * 100, 2)}
+
+
 @panel.get("/api/quantitator/versions")
 def versions():
     """Every version side by side on the shared test window, as % returns, plus each one's live record."""
@@ -337,8 +362,8 @@ def versions():
             test["edge"] = edge([(v, w, spy_at.get(t)) for (t, v), w in zip(curve, invested)])
             rows.append({"version": version, "about": about, "current": version == VERSION, "test": test, "live": None})
         else:
-            live = dict(summary(shared_portfolio(f"live-{version}")), edge=shared_edge(f"live-{version}"))
-            test = dict(summary(shared_portfolio(f"test-{version}")), edge=shared_edge(f"test-{version}"))
+            live, test = ({**summary(run), "edge": shared_edge(run["mode"]), "edge_split": edge_split(run["mode"], run)}
+                          for run in (shared_portfolio(f"live-{version}"), shared_portfolio(f"test-{version}")))
             rows.append({"version": version, "about": about, "current": version == VERSION,
                          "test": test, "live": live if live["curve"] else None})
     market = next((r["test"]["spy"] for r in reversed(rows) if r["test"]["spy"]), [])
